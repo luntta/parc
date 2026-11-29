@@ -155,6 +155,20 @@ nav button:hover:not(:disabled) { background: var(--hover); }
 nav button[aria-current] { background: var(--selected); font-weight: var(--aihio-font-weight-control); }
 nav button[aria-current] .icon { color: var(--aihio-color-page-fg); }
 
+.pinned-searches { margin-top: .75rem; min-height: 0; max-height: 22vh; overflow: auto; }
+.pinned-searches h2 { margin: 0 .5rem .25rem; color: var(--muted); font-size: var(--aihio-font-size-badge); font-weight: var(--aihio-font-weight-control); }
+.pinned-searches ul { list-style: none; margin: 0; padding: 0; }
+.pin-row { display: flex; align-items: center; }
+.pin-row button { border: 0; border-radius: var(--aihio-radius-interactive); background: transparent; padding: .25rem .5rem; }
+.pin-open { display: grid; min-width: 0; flex: 1; text-align: start; color: inherit; }
+.pin-open span, .pin-open small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pin-open small, .pin-edit { color: var(--muted); }
+.pin-edit { display: grid; place-items: center; min-height: 1.75rem; }
+.pin-row button:hover:not(:disabled) { background: var(--hover); }
+.pin-search { float: inline-end; margin: .375rem 0 .25rem .5rem; }
+.search-form { display: flow-root; }
+.pin-body { display: grid; gap: .5rem; overflow-wrap: anywhere; }
+.pin-body p { margin: 0 0 .25rem; color: var(--muted); }
 .list { display: flex; flex-direction: column; flex: 1; min-height: 0; margin-top: 1rem; timeline-scope: --side-scroll; }
 /* Filter, Open, Group and sort: one quiet line. A hairline under it appears once the list scrolls under it. */
 .list-tools { display: flex; align-items: center; gap: .25rem; padding: 0 0 .375rem; }

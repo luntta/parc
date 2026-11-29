@@ -29,6 +29,11 @@
       <button type="button" data-view="agent" aria-keyshortcuts="A"><i data-icon="agent" class="icon"></i><span>Agent</span><kbd aria-hidden="true">A</kbd></button>
     </nav>
 
+    <section id="pinnedSearches" class="pinned-searches" aria-labelledby="pinLabel" hidden>
+      <h2 id="pinLabel">Pinned searches</h2>
+      <ul id="pinList"></ul>
+    </section>
+
     <section class="list" aria-labelledby="listHeading">
       <h2 id="listHeading" class="sr">Fragments</h2>
       <div class="list-tools">
@@ -134,12 +139,31 @@
             </div>
             <aihio-button type="submit" size="lg">Search</aihio-button>
           </div>
+          <aihio-button type="button" id="pinSearch" class="pin-search" variant="ghost" size="sm" disabled>Pin search…</aihio-button>
           <div class="hints" id="hints"><span class="hints-label" id="hintsLabel">Filters</span></div>
         </form>
         <div id="results" class="view-out"></div>
       </section>
     </div>
   </template>
+
+  <aihio-dialog id="pinDialog">
+    <aihio-dialog-header>
+      <aihio-dialog-title id="pinHeading">Pin search</aihio-dialog-title>
+      <aihio-dialog-description>Reopen this search from the sidebar.</aihio-dialog-description>
+    </aihio-dialog-header>
+    <div class="pin-body">
+      <p><strong id="pinScope"></strong> · <code id="pinQuery"></code></p>
+      <label for="pinName">Name</label>
+      <input type="text" id="pinName" class="vs-input" maxlength="80" autocomplete="off">
+      <span id="pinError" role="alert"></span>
+    </div>
+    <aihio-dialog-footer>
+      <aihio-button id="pinRemove" variant="ghost" hidden>Remove pin</aihio-button>
+      <aihio-button variant="outline" commandfor="pinDialog" command="--close">Cancel</aihio-button>
+      <aihio-button id="pinSave">Save pin</aihio-button>
+    </aihio-dialog-footer>
+  </aihio-dialog>
 
   <aihio-dialog id="settings">
     <aihio-dialog-header>

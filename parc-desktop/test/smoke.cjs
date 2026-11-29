@@ -987,6 +987,30 @@ async function check() {
     assert.equal(answers.length, 0, 'the trust question was asked');
     assert.equal((await js('window.parc.vaults()')).some(v => v.path === untrusted), false);
   } finally { dialog.showOpenDialog = picker; }
+  section('Pinned searches: scope, restart and editing');
+  const pinQuery = '#no-such-pin-result';
+  const fragmentCounts = async () => Promise.all([prototype, other].map(async a => (await a.list()).length));
+  const beforePins = await fragmentCounts();
+  const setScope = value => js(`document.querySelector('#vaultMenu aihio-dropdown-item[value=' + CSS.escape(${JSON.stringify(value)}) + ']').click()`);
+  await setScope(second);
+  await until(`document.querySelector("#vaultName").textContent === "Research" && ${idle}`);
+  await js('document.querySelector("nav [data-view=search]").click()');
+  await until(`!!document.querySelector("[data-current] .query") && ${idle}`);
+  await js(`{ const q = document.querySelector('[data-current] .query'); q.value = ${JSON.stringify(pinQuery)}; q.dispatchEvent(new Event('input')); }`);
+  await until('document.querySelector("[data-current] .view-out")?.textContent.includes("Nothing matches") && !document.querySelector("[data-current] .pin-search button").disabled');
+  await js('document.querySelector("[data-current] .pin-search").click()');
+  await until('document.querySelector("#pinDialog").hasAttribute("open") && document.querySelector("#pinScope").textContent === "Research"');
+  const namePin = text => js(`document.querySelector('#pinName').value = ${JSON.stringify(text)}; document.querySelector('#pinSave').click()`);
+  await namePin('Triage');
+  await until('document.querySelector(".pin-open")?.textContent.includes("Triage")');
+  await js('document.querySelector(".pin-edit").click()'); await namePin('Research triage');
+  await setScope('@all');
+  await until(`document.querySelector("#vaultName").textContent === "All vaults" && ${idle}`);
+  win.webContents.reload();
+  await until(`document.querySelector(".pin-open")?.textContent.includes("Research triage") && document.querySelector("#vaultName").textContent === "All vaults" && ${idle}`);
+  await js('document.querySelector(".pin-open").click()');
+  await until(`document.querySelector("#vaultName").textContent === "Research" && document.querySelector("[data-current] .query")?.value === ${JSON.stringify(pinQuery)} && document.querySelector("[data-current] .view-out")?.textContent.includes("Nothing matches") && ${idle}`);
+  assert.deepEqual(await fragmentCounts(), beforePins, 'pinning and reopening wrote no fragments');
   section('Removing a vault');
   // Removing a secondary vault detaches it from parc without touching files on disk.
   await js(`document.querySelector('#vaultMenu aihio-dropdown-item[value=${JSON.stringify(second)}]').click()`);
@@ -995,6 +1019,10 @@ async function check() {
   await js('document.querySelector("#vaultMenu aihio-dropdown-item[value=\\"@close\\"]").click()');
   await until(`document.querySelector("#vaultName").textContent === "Prototype" && document.querySelector("#status").textContent.includes("files on disk were not changed") && ${idle}`);
   assert.equal(fs.existsSync(path.join(second, 'config.yml')), true, 'removing a vault leaves its files on disk');
+
+  assert.equal(await js('document.querySelector(".pin-open").disabled'), true, 'a missing vault never widens the search');
+  await js('document.querySelector(".pin-edit").click(); document.querySelector("#pinRemove").click()');
+  await until('document.querySelector("#pinnedSearches").hidden && !document.querySelector(".pin-row")');
 
   section('Inbox: import and triage');
   // Step 3 & 4 Inbox: drop a real PDF & Markdown doc into <vault>/inbox/, sweep, triage in Inbox view,

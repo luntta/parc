@@ -11,6 +11,7 @@ import { typeView, dragging } from './board.js';
 import { relatedPanel } from './related.js';
 import { workspace, FRAGMENT } from './tabs.js';
 import { agentChat } from './agent.js';
+import { pinnedSearches } from './pinned-searches.js';
 import { sidebarList } from './sidebar.js';
 import { renderTrashView, renderDoctorView, pulseDailySections } from './views.js';
 import { workspacePersistence } from './workspace-persistence.mjs';
@@ -49,6 +50,14 @@ const remember = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch { /* not persisted */ } }
 };
+
+const pins = pinnedSearches({ $, el, vaults: () => vaults, notify: status, run: (savedScope, query, event) => action(async () => {
+  const target = savedScope === '@all' ? '' : savedScope, how = clickHow(event);
+  if (scope !== target) await switchScope(savedScope);
+  if (scope !== target || (target && !vaults.some(v => v.path === target))) return;
+  await openView('search', { query, how: { ...how, keep: true } });
+  rememberWorkspace();
+}) });
 
 // ── Small DOM and text helpers ──
 function el(tag, className = '', text) {
@@ -247,10 +256,12 @@ function viewTab(view, { type = null, target = null, query = '', chat = null } =
   ui.searchForm.hidden = view !== 'search';
   if (view === 'search') {
     ui.query.value = query;
+    ui.pinSearch.onclick = () => { if (!ui.pinSearch.hasAttribute('disabled')) pins.edit(ui.query.value.trim(), scope); };
     searchAssist(ui.query, { id: `queryAssist-${n}`, values: assistValues, describe: f => FILTER_HINTS[f] });
     // Results follow the box as you type; a search you typed keeps its tab.
     let timer = 0;
     ui.query.addEventListener('input', () => {
+      ui.pinSearch.toggleAttribute('disabled', true);
       clearTimeout(timer); ws.keep(v); ws.update(v); rememberWorkspace();
       timer = setTimeout(() => { if (ws.shown(v) && !halfTyped(ui.query.value.trim())) action(() => search(v)); }, 160);
     });
@@ -677,6 +688,7 @@ function vaultMark(path) {
   return avatar;
 }
 function options() {
+  pins.render();
   const menu = $('vaultMenu');
   menu.querySelectorAll('aihio-dropdown-item, aihio-dropdown-separator').forEach(n => n.remove());
   const item = (value, label, mark, current, hint) => {
@@ -2024,12 +2036,13 @@ async function search(v) {
   if (v.searching) return;
   v.searching = true;
   const out = v.ui.results, input = v.ui.query;
-  let q, found, failure = null;
+  v.ui.pinSearch.toggleAttribute('disabled', true);
+  let q, searchedScope, found, failure = null;
   try {
     do {
-      q = input.value.trim();
+      searchedScope = scopeSeq; q = input.value.trim();
       try { found = await collect(q); failure = null; } catch (err) { failure = err; }
-    } while (input.value.trim() !== q);
+    } while (input.value.trim() !== q || searchedScope !== scopeSeq);
   } finally { v.searching = false; }
   ws.update(v);
   if (failure) {
@@ -2040,6 +2053,7 @@ async function search(v) {
     alert.children[0].slot = 'title'; alert.children[1].slot = 'description';
     out.replaceChildren(alert); return;
   }
+  v.ui.pinSearch.toggleAttribute('disabled', !q);
   out.replaceChildren();
   if (!found.length) { out.append(q ? emptyState(`Nothing matches “${q}”`, 'Try fewer words, or drop a filter.') : emptyState('No fragments yet', 'Captures you save will be searchable here.')); return; }
   out.append(section(q ? `${found.length} ${found.length === 1 ? 'match' : 'matches'}` : 'Every fragment', q ? '' : 'Newest first'), rowList(found, { withSnippet: true }));
@@ -2170,7 +2184,7 @@ async function renderView(v) {
   ws.update(v);
   if (view === 'search') {
     intro.textContent = `Titles, bodies and fields in ${scope ? where : 'every opened vault'}. Combine words with filters; every term must match. Tab completes filters.`;
-    hints(v);
+    ui.pinSearch.toggleAttribute('disabled', true); hints(v);
     if (ui.query.value.trim() || v.everything) await search(v); else out.replaceChildren();
     return;
   }
@@ -2633,7 +2647,7 @@ for (const b of $('sidebar').querySelectorAll('[data-view]')) {
   b.onclick = e => b.dataset.view === 'capture' ? newCapture() : action(() => openView(b.dataset.view, { how: clickHow(e) }));
 }
 document.addEventListener('keydown', e => {
-  if (goTo.isOpen || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
+  if (goTo.isOpen || $('pinDialog').hasAttribute('open') || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
   if (e.key === 'Escape' && phase === 'recording') return voice.stop(true);
   const ctrl = (e.metaKey || e.ctrlKey) && !e.altKey, k = e.key.toLowerCase();
   if (cur() && !e.shiftKey && !e.isComposing &&
