@@ -207,6 +207,19 @@ async function check() {
   section('Fragment and vault graphs');
   // The saved fragment's own Graph section, then the whole scope as a graph.
   await until('document.querySelector("[data-current] .doc-graph:not([hidden]) .node:not(.center)")?.textContent.includes("Old observation")');
+  const direction = side => `document.querySelector("[data-current] [data-direction=${side}] .link-neighbor")`;
+  await js(`${direction('outgoing')}.click()`);
+  await until(`${direction('backlinks')}?.querySelector('small')?.textContent.includes('and connection to') && ${idle}`);
+  assert.equal(await js(direction('outgoing')), null);
+  await js('document.querySelector("[data-current] .cm-content").focus()');
+  await win.webContents.insertText('Unsaved backlink navigation');
+  await js(`${direction('backlinks')}.click()`);
+  await until(`${direction('outgoing')}?.textContent === 'Old observation' && ${idle}`);
+  await js(`${direction('outgoing')}.click()`);
+  await until(`document.querySelector("[data-current] .cm-content")?.textContent.includes("Unsaved backlink navigation") && ${idle}`);
+  answers.push(1); // discard only this smoke-test edit
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true }))');
+  await until(`!document.querySelector(".tab[aria-label='Old observation, unsaved']") && ${idle}`);
   await js('document.querySelector("[data-view=graph]").click()');
   await until('[...document.querySelectorAll("[data-current] .view-out .vg-node")].some(n => n.getAttribute("aria-label").startsWith("Old observation"))');
   assert.equal(await js('document.querySelectorAll("[data-current] .view-out .vg-edges line").length'), 1);

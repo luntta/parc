@@ -31,6 +31,14 @@ pub enum ResolveOutcome {
 /// Supports `[[id-prefix]]` and `[[id-prefix|display text]]`. An attachment
 /// embed (`![[attach:file]]`) is not a link.
 pub fn parse_wiki_links(body: &str) -> Vec<WikiLink> {
+    wiki_link_offsets(body)
+        .into_iter()
+        .map(|(link, _)| link)
+        .collect()
+}
+
+/// First real occurrence of each wiki target, with a byte offset into this body.
+pub(crate) fn wiki_link_offsets(body: &str) -> Vec<(WikiLink, usize)> {
     let code_ranges = crate::markdown::code_ranges(body);
 
     let mut seen = HashSet::new();
@@ -48,10 +56,13 @@ pub fn parse_wiki_links(body: &str) -> Vec<WikiLink> {
         }
         if seen.insert(target.to_uppercase()) {
             let display_text = cap.get(2).map(|m| m.as_str().trim().to_string());
-            links.push(WikiLink {
-                target,
-                display_text,
-            });
+            links.push((
+                WikiLink {
+                    target,
+                    display_text,
+                },
+                m.start(),
+            ));
         }
     }
 

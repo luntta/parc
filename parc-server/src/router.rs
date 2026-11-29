@@ -17,6 +17,7 @@ const READ_METHODS: &[&str] = &[
     "fragment.search",
     "fragment.grep",
     "fragment.backlinks",
+    "fragment.link_context",
     "recall.context",
     "meaning.status",
     "fragment.attachments",
@@ -103,6 +104,7 @@ impl Router {
             // Link methods
             "fragment.link" => methods::link::link(vault, params),
             "fragment.unlink" => methods::link::unlink(vault, params),
+            "fragment.link_context" => methods::link::context(vault, params),
             "fragment.backlinks" => methods::link::backlinks(vault, params),
 
             // Recall: related fragments for a fragment or a draft

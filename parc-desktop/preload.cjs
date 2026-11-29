@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('parc', {
   archive: invoke('archive'), remove: invoke('delete'), removeQuiet: invoke('delete-quiet'), untrash: invoke('untrash'), trashList: invoke('trash-list'), trashPurge: invoke('trash-purge'),
   doctor: invoke('doctor'), reindex: invoke('reindex'),
   history: invoke('history'), version: invoke('version'), restoreVersion: invoke('restore-version'),
-  schemas: invoke('schemas'), links: invoke('links'),
+  schemas: invoke('schemas'), links: invoke('links'), linkContext: invoke('link-context'),
   saveDraft: invoke('save-draft'), loadDraft: invoke('load-draft'), deleteDraft: invoke('delete-draft'), recoverableDrafts: invoke('recoverable-drafts'),
   flushDrafts: entries => ipcRenderer.sendSync('flush-drafts', entries),
   vaultSettings: invoke('vault-settings'), updateVaultSettings: invoke('update-vault-settings'),

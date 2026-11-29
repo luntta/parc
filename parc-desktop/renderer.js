@@ -313,7 +313,7 @@ function activated(t, focus) {
   for (const g of ws.groups) {
     const s = g.shown;
     if (s?.kind === 'view' && s.stale) draw(s);
-    else if (s?.kind === 'doc') s.related.now();
+    else if (s?.kind === 'doc') { s.related.now(); if (s.linksStale) void loadNeighbors(s); }
     else if (s?.view === 'agent') s.agent?.shown();
   }
   syncPhase(); sidebar.markSelection({ scroll: true });
@@ -770,6 +770,7 @@ async function collect(query = '') {
 // The list after a write. In vault `p` with `ids`: only those fragments' rows are fetched and put in place (one that
 // no longer comes back, trashed, leaves). In `p` alone: only that vault is listed again. With neither: everything.
 async function refreshRows(p = null, ids = null) {
+  invalidateLinks(p);
   const view = scope;
   if (p && !inScope(p)) {
     if (outside.has(p)) { outside.set(p, await listVault(p)); for (const d of docTabs()) d.editor.refresh(); }
@@ -1544,6 +1545,7 @@ async function flushChanges() {
   finally { refreshing = false; if (changedVaults.size || changedSchemas.size) setTimeout(flushChanges); }
 }
 async function refreshVault(p) {
+  invalidateLinks(p);
   const view = scope;
   if (inScope(p)) {
     const next = await collect();
@@ -1738,18 +1740,49 @@ function detachFile(d, filename) {
   });
 }
 
-// A fragment tab's Graph section: what links to it and what it links to, as saved.
+// Link evidence belongs to saved revisions, never to the unsaved editor.
+function invalidateLinks(vault) {
+  for (const d of docTabs()) if (d.opened && (!vault || d.opened.vault === vault)) {
+    d.linksStale = true;
+    if (ws.shown(d)) void loadNeighbors(d);
+  }
+}
 async function loadNeighbors(d) {
-  const f = d.opened, section = d.ui.docGraph;
+  const f = d.opened, section = d.ui.docGraph, body = d.ui.docGraphBody;
+  const request = d.linkRequest = Symbol();
+  d.linksStale = false;
   if (!f) { section.hidden = true; return; }
-  const items = (await api.list(f.vault, `is:all linked:${f.id}`)).map(r => ({ ...r, vault: f.vault }));
-  if (d.opened !== f) return;
+  let context;
+  try { context = await api.linkContext(f.vault, f.id); }
+  catch {
+    if (d.linkRequest === request && d.opened === f) {
+      section.hidden = false; d.ui.docGraphNote.textContent = '';
+      body.replaceChildren(el('p', 'graph-none', 'Saved links are unavailable.'));
+    }
+    return;
+  }
+  if (d.linkRequest !== request || d.opened !== f) return;
   section.hidden = false;
-  d.ui.docGraphNote.textContent = items.length ? `${items.length} linked, as saved` : '';
-  if (items.length) { d.ui.docGraphBody.replaceChildren(graph(f, items)); return; }
-  const prefix = shortId(f.id, rowsIn(f.vault)), hint = el('p', 'graph-none');
-  hint.append('No links yet. Type ', el('code', '', '[['), ' to link another fragment from here, or mention ', el('code', '', `[[${prefix}]]`), ' in one.');
-  d.ui.docGraphBody.replaceChildren(hint);
+  const items = new Map(), groups = [];
+  for (const [direction, label] of [['outgoing', 'Outgoing links'], ['backlinks', 'Backlinks']]) {
+    const group = el('div', 'link-direction'); group.dataset.direction = direction;
+    group.append(el('h3', '', label));
+    if (!context[direction].length) group.append(el('p', 'graph-none', direction === 'outgoing' ? 'No outgoing links.' : 'No other fragments link here.'));
+    for (const item of context[direction]) {
+      const r = { ...item, vault: f.vault }, b = el('button', 'link-neighbor'); b.type = 'button';
+      items.set(r.id, r); b.append(el('span', '', r.title || 'Untitled'));
+      if (direction === 'backlinks') b.append(el('small', '', r.excerpt || 'Linked in metadata'));
+      rowEvents(b, r); group.append(b);
+    }
+    groups.push(group);
+  }
+  d.ui.docGraphNote.textContent = 'As saved';
+  // Preserve the local graph without making readers pass it to get to the referring line.
+  if (items.size) {
+    const details = el('details', 'link-map'); details.open = body.querySelector('.link-map')?.open || false;
+    details.append(el('summary', '', 'Local graph'), graph(f, items.values())); groups.push(details);
+  }
+  body.replaceChildren(...groups);
 }
 
 // ── History ──

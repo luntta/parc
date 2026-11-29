@@ -269,6 +269,14 @@ List all fragments linking to a given fragment.
 
 **Result:** Array of `{ "id", "type", "title" }`.
 
+### fragment.link_context
+
+Read the resolved links in each direction for a saved fragment.
+
+**Params:** `{ "id": "<id-or-prefix>" }`
+
+**Result:** `{ "outgoing": [...], "backlinks": [...] }`. Each entry has `id`, `type`, `title` and `excerpt` (the first matching source line, shortened around the link, or null for a metadata-only link). Self-links, ambiguous targets and missing targets are omitted.
+
 ### fragment.attach
 
 Attach a file to a fragment (copies the file).

@@ -341,6 +341,7 @@ function archive(vault, options) {
     // A new type (create) or a changed one; renames move fragments off renamed and removed values.
     saveSchema: async ({ schema, create = false, renames = [] } = {}) => request('schema.save', { schema: validSchema(schema), create: !!create, renames: validRenames(renames) }),
     deleteSchema: async type => request('schema.delete', { type: validType(type) }),
+    linkContext: id => request('fragment.link_context', { id: validId(id) }),
     links: () => request('vault.links', {}),
     list: () => request('fragment.search', { query: 'is:all' }),
     // The rows of just these fragments, as list() has them, so a write refreshes the list without listing it all.

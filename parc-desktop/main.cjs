@@ -564,6 +564,7 @@ else app.whenReady().then(() => {
     }
     event.returnValue = ok;
   });
+  handle('link-context', (p, id) => store(p).linkContext(id));
   handle('links', p => store(p).links());
   // Up to a whole fragment's worth; more is refused rather than cut short without a word.
   handle('copy-text', text => {

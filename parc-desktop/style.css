@@ -585,6 +585,13 @@ body:is([data-phase="recording"], [data-phase="transcribing"], [data-phase="star
 .doc-graph { margin-top: 1rem; padding-top: 1.75rem; border-top: 1px solid var(--rule); }
 .doc-graph .section-label { margin-top: 0; }
 .doc-graph .graph { max-height: 22rem; }
+.link-direction { margin-block: 1rem; }
+.link-direction h3, .link-map summary { margin: 0 0 .25rem; font-size: .8125rem; font-weight: var(--aihio-font-weight-control); }
+.link-direction p { margin: 0; }
+.link-neighbor { display: grid; width: 100%; padding: .375rem .5rem; text-align: start; border: 0; border-radius: var(--aihio-radius-interactive); background: transparent; color: inherit; overflow-wrap: anywhere; }
+.link-neighbor:hover { background: var(--hover); }
+.link-neighbor small { color: var(--muted); line-height: 1.5; }
+.link-map summary { color: var(--muted); cursor: pointer; }
 .graph-none { color: var(--muted); font-size: .8125rem; line-height: 1.55; }
 .graph-none code { color: var(--aihio-color-page-fg); font-size: .75rem; }
 

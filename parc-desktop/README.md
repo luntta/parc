@@ -82,7 +82,7 @@ The compose button beside the vault switcher starts a new capture. Below it, the
 Single keys work outside text fields; the Ctrl ones work anywhere (Cmd on macOS, except Ctrl+Tab and Ctrl+PgDn/PgUp).
 
 - **Search** — parc’s search language against the selected scope. Results update as you type; Tab completes filter names and their values (types, statuses, priorities, tags, date words) from the vault's schemas, and the chips add common filters.
-- **Graph** — every fragment in scope and the links between them, laid out once and drawn to pan (drag) and zoom (scroll). Hover or focus a fragment to pick out its neighbours; select one to open it. Fragments without links are left out until **Show unlinked**. Each saved fragment also has a **Graph** section under its text with its own linked fragments.
+- **Graph** — every fragment in scope and the links between them, laid out once and drawn to pan (drag) and zoom (scroll). Hover or focus a fragment to pick out its neighbours; select one to open it. Fragments without links are left out until **Show unlinked**. Under a saved fragment, **Links** separates outgoing links from backlinks. Each backlink shows the referring line, or “Linked in metadata” if there is no body reference. Select one to open the source without losing your draft; expand **Local graph** for a diagram.
 - **Agent** — ask about your notes with your ChatGPT plan. The agent searches and reads fragments, can't change them, and cites the ones it used. See [Agent](#agent-optional).
 - **Pulse** — open work, counts by type, and fragments by the week they were last edited. It redraws when the vault changes. Open todos, open risks and each type's count open that type's view; the other counts open the search that lists what they count.
 
