@@ -1,4 +1,3 @@
-use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::Result;
@@ -34,6 +33,18 @@ pub fn run(
 
     search_query.limit = limit;
 
+    if search::has_in_files(&search_query) {
+        let results = search::search(&conn, &search_query)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&results)?);
+        } else if results.is_empty() {
+            println!("No fragments found.");
+        } else {
+            render::print_table(&results, config.id_display_length);
+        }
+        return Ok(());
+    }
+
     let hits = search::fuzzy_search(&conn, &search_query)?;
 
     if json {
@@ -42,7 +53,7 @@ pub fn run(
     } else if hits.is_empty() {
         println!("No fragments found.");
     } else {
-        let highlight = std::io::stdout().is_terminal();
+        let highlight = render::use_color(&config.color);
         render::print_fuzzy_table(&hits, config.id_display_length, highlight);
     }
 
@@ -57,6 +68,10 @@ fn hit_to_result(hit: &FuzzyHit) -> SearchResult {
         status: hit.item.status.clone(),
         tags: hit.item.tags.clone(),
         updated_at: hit.item.updated_at.clone(),
+        created_at: hit.item.created_at.clone(),
         snippet: None,
+        archived: false,
+        fields: Default::default(),
+        file_hits: Vec::new(),
     }
 }

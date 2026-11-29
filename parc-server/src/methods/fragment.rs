@@ -1,19 +1,54 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use parc_core::config::load_config;
 use parc_core::fragment::{self, Fragment};
 use parc_core::index;
-use parc_core::schema::load_schemas;
+use parc_core::schema::{load_schemas, Schema};
 use parc_core::search::{self, Filter, SearchQuery, SortOrder};
 
 use crate::jsonrpc::RpcError;
 use crate::methods::write;
 use crate::router::{extract_params, map_parc_error};
 
-fn fragment_to_json(f: &Fragment) -> Value {
+/// Set schema fields by name, e.g. `{"status": "done", "due": null}`. Only
+/// fields the type's schema declares are accepted; `null` removes an optional
+/// field. Enum values are checked when the writer validates the fragment.
+/// Each of `fields` through [`fragment::apply_field`], which the CLI's `set` uses too.
+fn apply_fields(
+    frag: &mut Fragment,
+    schema: Option<&Schema>,
+    fields: Map<String, Value>,
+) -> Result<(), RpcError> {
+    for (name, value) in fields {
+        fragment::apply_field(frag, schema, &name, value).map_err(map_parc_error)?;
+    }
+    Ok(())
+}
+
+fn versioned_json(f: &Fragment, revision: String) -> Value {
+    let mut value = fragment_to_json(f);
+    value["revision"] = Value::String(revision);
+    value
+}
+
+/// A writer's reply describes the version it wrote, not a subsequent save.
+fn saved_json(f: &Fragment) -> Result<Value, RpcError> {
+    Ok(versioned_json(
+        f,
+        fragment::serialized_revision(f).map_err(map_parc_error)?,
+    ))
+}
+
+pub(crate) fn snapshot_json(vault: &Path, id: &str) -> Result<Value, RpcError> {
+    let (frag, revision) = fragment::read_with_revision(vault, id).map_err(map_parc_error)?;
+    Ok(versioned_json(&frag, revision))
+}
+
+pub(crate) fn fragment_to_json(f: &Fragment) -> Value {
     let mut obj = serde_json::json!({
         "id": f.id,
         "type": f.fragment_type,
@@ -54,6 +89,9 @@ pub struct CreateParams {
     pub priority: Option<String>,
     pub status: Option<String>,
     pub assignee: Option<String>,
+    /// Any schema field by name; see [`apply_fields`].
+    #[serde(default)]
+    pub fields: Map<String, Value>,
 }
 
 pub fn create(vault: &Path, params: Value) -> Result<Value, RpcError> {
@@ -98,10 +136,11 @@ pub fn create(vault: &Path, params: Value) -> Result<Value, RpcError> {
         frag.extra_fields
             .insert("assignee".to_string(), Value::String(assignee));
     }
+    apply_fields(&mut frag, Some(schema), p.fields)?;
 
     let mut writer = write::writer(vault);
     let frag = writer.create(frag).map_err(map_parc_error)?;
-    Ok(write::with_warnings(fragment_to_json(&frag), &mut writer))
+    Ok(write::with_warnings(saved_json(&frag)?, &mut writer))
 }
 
 #[derive(Deserialize)]
@@ -111,8 +150,7 @@ pub struct GetParams {
 
 pub fn get(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let p: GetParams = extract_params(params)?;
-    let frag = fragment::read_fragment(vault, &p.id).map_err(map_parc_error)?;
-    Ok(fragment_to_json(&frag))
+    snapshot_json(vault, &p.id)
 }
 
 #[derive(Deserialize)]
@@ -126,11 +164,57 @@ pub struct UpdateParams {
     pub priority: Option<String>,
     pub status: Option<String>,
     pub assignee: Option<String>,
+    /// Any schema field by name; see [`apply_fields`].
+    #[serde(default)]
+    pub fields: Map<String, Value>,
+    /// The `updated_at` the client's copy was read at. When the fragment has
+    /// been saved since, the update is refused with a conflict error.
+    pub expected_updated_at: Option<String>,
+    /// The `revision` the client's copy was read at; like `expected_updated_at`
+    /// but exact, so it also catches a save within the same second.
+    pub expected_revision: Option<String>,
+}
+
+/// The answer to a write based on an older version of `frag`, naming the
+/// version that is there now.
+fn conflict(frag: &Fragment, revision: &str) -> RpcError {
+    RpcError::conflict(&frag.updated_at.to_rfc3339(), revision)
+}
+
+/// A `sort` parameter, as `parc search --sort` takes it; newest first if none.
+fn sort_order(sort: Option<&str>) -> Result<SortOrder, RpcError> {
+    Ok(match sort {
+        None | Some("updated") => SortOrder::UpdatedDesc,
+        Some("updated-asc") => SortOrder::UpdatedAsc,
+        Some("created") => SortOrder::CreatedDesc,
+        Some("created-asc") => SortOrder::CreatedAsc,
+        Some("random") => SortOrder::Random,
+        Some(other) => {
+            return Err(RpcError::invalid_params(&format!(
+            "unknown sort '{other}': expected updated, updated-asc, created, created-asc or random"
+        )))
+        }
+    })
 }
 
 pub fn update(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let p: UpdateParams = extract_params(params)?;
-    let mut frag = fragment::read_fragment(vault, &p.id).map_err(map_parc_error)?;
+    let (mut frag, revision) =
+        fragment::read_with_revision(vault, &p.id).map_err(map_parc_error)?;
+
+    if let Some(expected) = &p.expected_updated_at {
+        let expected = chrono::DateTime::parse_from_rfc3339(expected)
+            .map_err(|e| RpcError::invalid_params(&format!("expected_updated_at: {}", e)))?;
+        // Files store whole seconds, so that is the precision to compare at.
+        if expected.timestamp() != frag.updated_at.timestamp() {
+            return Err(conflict(&frag, &revision));
+        }
+    }
+    if let Some(expected) = &p.expected_revision {
+        if *expected != revision {
+            return Err(conflict(&frag, &revision));
+        }
+    }
 
     if let Some(title) = p.title {
         frag.title = title;
@@ -162,10 +246,79 @@ pub fn update(vault: &Path, params: Value) -> Result<Value, RpcError> {
         frag.extra_fields
             .insert("assignee".to_string(), Value::String(assignee));
     }
+    if !p.fields.is_empty() {
+        let schemas = load_schemas(vault).map_err(map_parc_error)?;
+        let schema = schemas.resolve(&frag.fragment_type).cloned();
+        apply_fields(&mut frag, schema.as_ref(), p.fields)?;
+    }
 
     let mut writer = write::writer(vault);
     let frag = writer.update(frag).map_err(map_parc_error)?;
-    Ok(write::with_warnings(fragment_to_json(&frag), &mut writer))
+    Ok(write::with_warnings(saved_json(&frag)?, &mut writer))
+}
+
+#[derive(Deserialize)]
+pub struct PromoteParams {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub new_type: String,
+    #[serde(default)]
+    pub fields: Map<String, Value>,
+    /// Refuse if the file changed since this revision, as in `fragment.update`.
+    pub expected_revision: Option<String>,
+}
+
+/// Convert a saved fragment to another enabled schema type, preserving its body,
+/// title, tags and links while applying defaults for the target type.
+pub fn promote(vault: &Path, params: Value) -> Result<Value, RpcError> {
+    let p: PromoteParams = extract_params(params)?;
+    let (mut frag, revision) =
+        fragment::read_with_revision(vault, &p.id).map_err(map_parc_error)?;
+
+    if let Some(expected) = &p.expected_revision {
+        if *expected != revision {
+            return Err(conflict(&frag, &revision));
+        }
+    }
+
+    let schemas = load_schemas(vault).map_err(map_parc_error)?;
+    let schema = schemas
+        .resolve(&p.new_type)
+        .ok_or_else(|| RpcError::invalid_params(&format!("unknown type: {}", p.new_type)))?;
+
+    fragment::apply_promotion(&mut frag, schema, BTreeMap::new()).map_err(map_parc_error)?;
+    if !p.fields.is_empty() {
+        apply_fields(&mut frag, Some(schema), p.fields)?;
+    }
+
+    let mut writer = write::writer(vault);
+    let frag = writer.update(frag).map_err(map_parc_error)?;
+    Ok(write::with_warnings(saved_json(&frag)?, &mut writer))
+}
+
+#[derive(Deserialize)]
+pub struct ArchiveParams {
+    pub id: String,
+    pub archived: bool,
+    /// As in `fragment.update`: refuse if the file changed since this revision.
+    pub expected_revision: Option<String>,
+}
+
+/// Archive or unarchive: archived fragments leave default searches but stay in the vault.
+pub fn archive(vault: &Path, params: Value) -> Result<Value, RpcError> {
+    let p: ArchiveParams = extract_params(params)?;
+    if let Some(expected) = &p.expected_revision {
+        let (current, revision) =
+            fragment::read_with_revision(vault, &p.id).map_err(map_parc_error)?;
+        if *expected != revision {
+            return Err(conflict(&current, &revision));
+        }
+    }
+    let mut writer = write::writer(vault);
+    let frag = writer
+        .set_archived(&p.id, p.archived)
+        .map_err(map_parc_error)?;
+    Ok(write::with_warnings(saved_json(&frag)?, &mut writer))
 }
 
 #[derive(Deserialize)]
@@ -220,7 +373,7 @@ pub fn list(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let query = SearchQuery {
         text_terms: Vec::new(),
         filters,
-        sort: SortOrder::UpdatedDesc,
+        sort: sort_order(p.sort.as_deref())?,
         limit: p.limit,
     };
 
@@ -237,6 +390,7 @@ pub fn list(vault: &Path, params: Value) -> Result<Value, RpcError> {
                 "status": r.status,
                 "tags": r.tags,
                 "updated_at": r.updated_at,
+                "created_at": r.created_at,
             })
         })
         .collect();
@@ -245,35 +399,80 @@ pub fn list(vault: &Path, params: Value) -> Result<Value, RpcError> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrepParams {
+    pub pattern: String,
+    pub limit: Option<usize>,
+}
+
+/// Lines of fragment bodies, and of their attachments' extracted text, that
+/// contain `pattern` (literal text, smart case).
+pub fn grep(vault: &Path, params: Value) -> Result<Value, RpcError> {
+    let p: GrepParams = extract_params(params)?;
+    let limit = p.limit.unwrap_or(200).min(1000);
+    let conn = index::open_index(vault).map_err(map_parc_error)?;
+    let result = parc_core::grep::grep(&conn, &p.pattern, limit).map_err(map_parc_error)?;
+    serde_json::to_value(result).map_err(|e| RpcError::internal_error(&e.to_string()))
+}
+
+#[derive(Deserialize)]
 pub struct SearchParams {
     pub query: String,
     pub limit: Option<usize>,
     pub sort: Option<String>,
+    /// Only these fragments' rows (full IDs): a client that keeps the list refreshes just what it changed.
+    pub ids: Option<Vec<String>>,
 }
 
 pub fn search(vault: &Path, params: Value) -> Result<Value, RpcError> {
+    let conn = index::open_index(vault).map_err(map_parc_error)?;
+    search_on(&conn, params)
+}
+
+pub(crate) fn search_on(conn: &index::Connection, params: Value) -> Result<Value, RpcError> {
     let p: SearchParams = extract_params(params)?;
 
     let mut query = search::parse_query(&p.query).map_err(map_parc_error)?;
-    if let Some(limit) = p.limit {
-        query.limit = Some(limit);
+    query.sort = sort_order(p.sort.as_deref())?;
+    // With `ids`, the limit counts the rows kept, so it applies after them.
+    if p.ids.is_none() {
+        query.limit = p.limit;
     }
 
-    let conn = index::open_index(vault).map_err(map_parc_error)?;
-    let results = search::search(&conn, &query).map_err(map_parc_error)?;
+    let results = search::search(conn, &query).map_err(map_parc_error)?;
 
+    let only: Option<std::collections::HashSet<&str>> = p
+        .ids
+        .as_ref()
+        .map(|ids| ids.iter().map(String::as_str).collect());
     let items: Vec<Value> = results
         .iter()
+        .filter(|r| {
+            only.as_ref()
+                .is_none_or(|only| only.contains(r.id.as_str()))
+        })
+        .take(if only.is_some() {
+            p.limit.unwrap_or(usize::MAX)
+        } else {
+            usize::MAX
+        })
         .map(|r| {
-            serde_json::json!({
+            let mut obj = serde_json::json!({
                 "id": r.id,
                 "type": r.fragment_type,
                 "title": r.title,
                 "status": r.status,
                 "tags": r.tags,
                 "updated_at": r.updated_at,
+                "created_at": r.created_at,
                 "snippet": r.snippet,
-            })
+                "archived": r.archived,
+                "fields": r.fields,
+            });
+            if !r.file_hits.is_empty() {
+                obj["file_hits"] = serde_json::to_value(&r.file_hits).unwrap_or(Value::Null);
+            }
+            obj
         })
         .collect();
 

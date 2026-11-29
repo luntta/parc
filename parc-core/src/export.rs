@@ -71,10 +71,13 @@ pub fn export_csv(fragments: &[Fragment]) -> Result<String, ParcError> {
 }
 
 /// Export fragments as HTML files. Returns Vec of (filename, html_content).
+/// Each page is named by the fragment's full ID: two fragments made within the
+/// same second share their first eight characters.
 pub fn export_html(fragments: &[Fragment]) -> Result<Vec<(String, String)>, ParcError> {
     let mut files = Vec::new();
 
     for f in fragments {
+        crate::fragment::validate_id(&f.id)?;
         let html_body = comrak::markdown_to_html(&f.body, &comrak::Options::default());
         let html = format!(
             "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n\
@@ -84,11 +87,10 @@ pub fn export_html(fragments: &[Fragment]) -> Result<Vec<(String, String)>, Parc
              {html_body}\n</body>\n</html>",
             title = html_escape(&f.title),
             ftype = html_escape(&f.fragment_type),
-            id = &f.id,
+            id = html_escape(&f.id),
             html_body = html_body,
         );
-        let filename = format!("{}.html", &f.id[..8.min(f.id.len())]);
-        files.push((filename, html));
+        files.push((format!("{}.html", f.id), html));
     }
 
     // Generate index.html
@@ -98,10 +100,9 @@ pub fn export_html(fragments: &[Fragment]) -> Result<Vec<(String, String)>, Parc
          </head>\n<body>\n<h1>Parc Export</h1>\n<ul>\n",
     );
     for f in fragments {
-        let short = &f.id[..8.min(f.id.len())];
         index_html.push_str(&format!(
-            "<li><a href=\"{short}.html\">{title}</a> ({ftype})</li>\n",
-            short = short,
+            "<li><a href=\"{id}.html\">{title}</a> ({ftype})</li>\n",
+            id = html_escape(&f.id),
             title = html_escape(&f.title),
             ftype = html_escape(&f.fragment_type),
         ));
@@ -187,5 +188,28 @@ mod tests {
 
         assert!(csv.contains("'=HYPERLINK"));
         assert!(csv.contains("'@open"));
+    }
+
+    #[test]
+    fn html_pages_are_named_by_the_full_id() {
+        // Made in the same second: the first eight characters are the same.
+        let a = fragment_with_title("A");
+        let mut b = fragment_with_title("B");
+        b.id = "01JQ7V3XKPZZZZZZZZZZZZZZZZ".to_string();
+        let files = export_html(&[a.clone(), b.clone()]).unwrap();
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                format!("{}.html", a.id),
+                format!("{}.html", b.id),
+                "index.html".into()
+            ]
+        );
+        assert!(files[2].1.contains(&format!("href=\"{}.html\"", b.id)));
+
+        let mut bad = fragment_with_title("C");
+        bad.id = "../../escape".to_string();
+        assert!(export_html(&[bad]).is_err());
     }
 }

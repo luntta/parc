@@ -33,13 +33,14 @@ A filter is a `key:value` token. Whitespace separates filters from each other an
 | `created:` | date with optional comparator | `created:>2026-01-01` |
 | `updated:` | date with optional comparator | `updated:>=yesterday` |
 | `by:` | author name from `created_by` | `by:alice` |
-| `has:` | `attachments` / `links` / `due` / `body` | `has:attachments` |
+| `has:` | `attachments` / `links` (to another fragment) / `due` / `status` | `has:attachments` |
 | `linked:` | id prefix — fragments linking to or from | `linked:01JQ7V` |
-| `is:` | `archived` / `orphan` / `pinned` | `is:archived` |
+| `is:` | `archived` (only archived) / `all` (archived included) | `is:archived` |
+| `in:` | `files`: the words match attachment text instead | `in:files turbine` |
 
 ### Negation
 
-Prefix any value with `!` to invert it:
+Prefix a `type:`, `status:`, `priority:`, `tag:` or `by:` value with `!` to invert it. A fragment without the field counts as not matching it, so `status:!done` includes notes that have no status (add `has:status` to leave them out):
 
 ```bash
 parc search 'status:!done'
@@ -47,12 +48,7 @@ parc search 'type:!note'
 parc search '#!archived'
 ```
 
-Negation can be combined with comparators:
-
-```bash
-parc search 'priority:!low'
-parc search 'created:!>2026-01-01'
-```
+Negation can be combined with priority comparators (`priority:!>=high`). Dates take comparators instead: `created:<=2026-01-01` rather than `created:!>2026-01-01`.
 
 ### Comparators
 
@@ -88,7 +84,9 @@ parc resolves these against the local clock at query time:
 | `this-month` | First → last of the current month |
 | `overdue` | Strictly before today (typically with `due:`) |
 
-Absolute dates accept ISO 8601 (`2026-03-01`, `2026-03-01T10:00:00Z`) or just a year-month (`2026-03`).
+A shorthand that spans several days is compared as a whole: `due:<this-week` is before Monday, `due:>this-week` after Sunday, and `due:<=this-week` up to Sunday.
+
+Absolute dates are `YYYY-MM-DD` (`2026-03-01`).
 
 ## Combining everything
 
@@ -100,13 +98,9 @@ parc search '#security has:attachments updated:>2026-02-01'
 parc search 'type:decision linked:01JQ7V #infra'
 ```
 
-## What the parser produces
-
-For the curious — `parc search ... --json --explain` (when supported by your build) prints the AST that the parser produced and the SQL query it compiled to. Useful when a query is not returning what you expect.
-
 ## Limits and pitfalls
 
 - FTS5 tokenisation is Unicode-aware but does not stem. `pool` and `pools` are different terms — use a wildcard (`pool*`) if you want both.
-- Unknown filter keys fail loudly with exit code 5 — there is no silent fall-through to free text.
+- Only the filters above are filters. Another `word:value` (`10:30`, `http://…`, `parc_core::ops`) is searched as text. A filter with a value it can't take (`due:2026-3-5`, `has:colour`) fails with exit code 5.
 - A bare colon (`pool:`) is parsed as a filter with an empty value, not a free-text token. Wrap such terms in quotes if you really mean them as text.
 - Tag and type names are folded to lowercase before matching; everything else is case-sensitive.

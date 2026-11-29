@@ -1,9 +1,11 @@
 use std::path::Path;
 
 use anyhow::Result;
+use parc_core::display::short_id;
 use parc_core::fragment;
 use parc_core::history;
-use parc_core::index;
+
+use crate::hooks::{cli_writer, report_warnings};
 
 use crate::render::sanitize_terminal_text;
 
@@ -16,14 +18,13 @@ pub fn run(
     restore: Option<String>,
     json: bool,
 ) -> Result<()> {
+    let id_len = parc_core::config::load_config(vault)?.id_display_length;
     let full_id = fragment::resolve_id(vault, id)?;
 
     if let Some(timestamp) = restore {
-        let restored = history::restore_version(vault, &full_id, &timestamp)?;
-
-        // Re-index the restored version
-        let conn = index::open_index(vault)?;
-        index::index_fragment_auto(&conn, &restored, vault)?;
+        let mut writer = cli_writer(vault);
+        writer.restore_version(&full_id, &timestamp)?;
+        report_warnings(&mut writer);
 
         if json {
             let json_val = serde_json::json!({
@@ -34,7 +35,7 @@ pub fn run(
         } else {
             println!(
                 "Restored {} to version {}",
-                &full_id[..8.min(full_id.len())],
+                short_id(&full_id, id_len),
                 timestamp
             );
         }
@@ -53,12 +54,12 @@ pub fn run(
             });
             println!("{}", serde_json::to_string_pretty(&json_val)?);
         } else {
-            let skin = termimad::MadSkin::default();
             println!("--- Version {} ---", sanitize_terminal_text(&timestamp));
             println!("Title: {}", sanitize_terminal_text(&version.title));
             println!();
             if !version.body.is_empty() {
-                skin.print_text(&sanitize_terminal_text(&version.body));
+                let color = crate::render::use_color(&parc_core::config::load_config(vault)?.color);
+                crate::render::print_markdown(&version.body, color);
             }
         }
         return Ok(());
@@ -115,16 +116,13 @@ pub fn run(
     }
 
     if versions.is_empty() {
-        println!(
-            "No history for fragment {}.",
-            &full_id[..8.min(full_id.len())]
-        );
+        println!("No history for fragment {}.", short_id(&full_id, id_len));
         return Ok(());
     }
 
     println!(
         "History for {} ({} versions):\n",
-        &full_id[..8.min(full_id.len())],
+        short_id(&full_id, id_len),
         versions.len()
     );
     println!("{:<28}  {:>8}", "TIMESTAMP", "SIZE");

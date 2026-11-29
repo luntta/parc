@@ -22,6 +22,8 @@ const MAX_PLUGIN_TABLE_ELEMENTS: usize = 100_000;
 
 /// Hard cap on bytes a plugin can return through host output buffers.
 pub const MAX_PLUGIN_OUTPUT_BYTES: usize = 1024 * 1024; // 1 MiB
+/// Log lines kept from a plugin until they are taken as warnings.
+pub const MAX_PLUGIN_LOG_LINES: usize = 100;
 
 /// Each guest call gets this many epoch ticks before it is interrupted. The
 /// ticker thread (see `WasmRuntime::new`) increments the epoch every 100ms,
@@ -54,8 +56,15 @@ impl ResourceLimiter for PluginLimits {
 /// Per-instance state stored in the wasmtime Store.
 pub struct PluginState {
     pub manifest: PluginManifest,
+    /// What the plugin writes with `parc_host_output`: its answer to a call.
     pub output_buffer: Vec<u8>,
     pub output_truncated: bool,
+    /// The result of the plugin's last fragment host call, which it reads
+    /// with `parc_host_read_result`. Kept apart from the output, so a host
+    /// call never replaces what the plugin has written.
+    pub result_buffer: Vec<u8>,
+    /// Lines the plugin logged, until the frontend takes them as warnings.
+    pub logs: Vec<String>,
     pub vault_path: PathBuf,
     pub config_json: String,
     pub limits: PluginLimits,
@@ -79,12 +88,26 @@ impl PluginState {
         }
     }
 
-    pub fn replace_output(&mut self, bytes: &[u8]) -> Option<i32> {
-        self.clear_output();
-        if !self.append_output(bytes) {
-            return None;
+    /// Keeps `bytes` as the last host call's result and returns its length,
+    /// or -1 (and no result) when it is over [`MAX_PLUGIN_OUTPUT_BYTES`].
+    pub fn set_result(&mut self, bytes: Vec<u8>) -> i32 {
+        match i32::try_from(bytes.len()) {
+            Ok(len) if bytes.len() <= MAX_PLUGIN_OUTPUT_BYTES => {
+                self.result_buffer = bytes;
+                len
+            }
+            _ => {
+                self.result_buffer.clear();
+                -1
+            }
         }
-        i32::try_from(bytes.len()).ok()
+    }
+
+    /// Keeps a line the plugin logged, at most [`MAX_PLUGIN_LOG_LINES`] of them.
+    pub fn log(&mut self, line: String) {
+        if self.logs.len() < MAX_PLUGIN_LOG_LINES {
+            self.logs.push(line);
+        }
     }
 
     pub fn output_string(&self) -> Result<String, ParcError> {
@@ -172,6 +195,8 @@ impl WasmRuntime {
             manifest: manifest.clone(),
             output_buffer: Vec::new(),
             output_truncated: false,
+            result_buffer: Vec::new(),
+            logs: Vec::new(),
             vault_path: vault_path.to_path_buf(),
             config_json: config_json.to_string(),
             limits: PluginLimits,

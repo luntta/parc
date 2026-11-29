@@ -3,7 +3,7 @@ name = "parc-cli"
 version = "0.4.0"
 edition = "2021"
 description = "Command-line interface for parc, a local-first personal archive"
-license = "MIT"
+license-file.workspace = true
 repository = "https://github.com/luntta/parc"
 
 [[bin]]
@@ -13,13 +13,14 @@ path = "src/main.rs"
 [dependencies]
 parc-core = { path = "../parc-core" }
 parc-server = { path = "../parc-server" }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 anyhow = "1"
 termimad = "0.30"
 comrak = { version = "0.52.0", default-features = false }
 regex = "1"
+# Only the TUI (in maintenance mode) names rusqlite itself; the rest of the CLI
+# uses parc_core::index::Connection.
 rusqlite = { version = "0.34", features = ["bundled"] }
 crossterm = "0.29"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
@@ -27,7 +28,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm",
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 semver = "1"
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [features]
 default = []

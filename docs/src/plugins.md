@@ -55,8 +55,8 @@ Plugins run in a `wasmtime` sandbox. They can only do what their manifest declar
 
 | Capability | Effect |
 |------------|--------|
-| `read_fragments` | Plugin can call `parc_host::fragment_get`, `fragment_list`, `fragment_search` |
-| `write_fragments` | Plugin can call `fragment_create`, `fragment_update`, `fragment_delete` |
+| `read_fragments` | Plugin can call `parc_host_fragment_get`, `parc_host_fragment_list`, `parc_host_fragment_search` |
+| `write_fragments` | Plugin can call `parc_host_fragment_create`, `parc_host_fragment_update` |
 | `hooks = [...]` | Plugin is invoked for these lifecycle events |
 | `validate = [...]` | Plugin's `validate(type, fragment)` is called for these types after schema validation |
 | `render = [...]` | Plugin's `render(type, fragment)` is called when displaying these types |
@@ -88,35 +88,39 @@ parc weekly-review                  # dispatched to the plugin
 parc weekly-review --since monday   # arguments are forwarded as-is
 ```
 
-Plugin output is written to stdout via `parc_host::print` (or `print_json`); errors via `parc_host::error`. parc takes care of TTY detection and colour stripping.
+What the plugin writes with `parc_host_output` is printed to stdout, with terminal control characters removed.
 
 ## Compiling a plugin
 
-Plugins are standard Rust crates compiled to `wasm32-unknown-unknown`. parc ships a `parc-plugin-sdk` crate that re-exports the host bindings and helper macros — see the SDK documentation for the full API surface.
+A plugin is a WebAssembly module, for example a Rust crate with `crate-type = ["cdylib"]` built with `cargo build --target wasm32-unknown-unknown --release`. Install the resulting `.wasm` plus a `plugin.toml` with `parc plugin install ./target/wasm32-unknown-unknown/release/`. There is no SDK crate: a plugin exports the functions below and imports the host's from the `parc_host` module. Text passes as UTF-8 `(ptr, len)` pairs in the plugin's memory.
 
-```toml
-# Cargo.toml
-[lib]
-crate-type = ["cdylib"]
+**Exports** (all but `parc_alloc` are optional):
 
-[dependencies]
-parc-plugin-sdk = "0.1"
-```
+| Function | Called |
+|----------|--------|
+| `memory` | The plugin's linear memory |
+| `parc_alloc(len) -> ptr` | To place text in the plugin's memory before a call |
+| `parc_free(ptr, len)` | After a call, for that text |
+| `parc_plugin_init(config_ptr, config_len) -> i32` | Once, when loaded, with the plugin's config as JSON |
+| `parc_on_event(event_ptr, event_len, fragment_ptr, fragment_len) -> i32` | For each hook event the manifest names, with the fragment as JSON. In a `pre-*` event, output a fragment as JSON to save that instead |
+| `parc_validate(fragment_ptr, fragment_len) -> i32` | Return non-zero to refuse the fragment; each line of output is an error |
+| `parc_render(fragment_ptr, fragment_len) -> i32` | Output what to show instead of the fragment |
+| `parc_command(cmd_ptr, cmd_len, args_ptr, args_len) -> i32` | For `parc <command>`, with the arguments as a JSON array |
 
-```rust
-use parc_plugin_sdk::*;
+**Imports** from `parc_host`:
 
-#[parc_plugin]
-fn validate(ty: &str, fragment: &Fragment) -> ValidateResult {
-    if ty == "todo" && fragment.title.len() > 80 {
-        ValidateResult::error("todo titles must be 80 characters or less")
-    } else {
-        ValidateResult::ok()
-    }
-}
-```
+| Function | Does |
+|----------|------|
+| `parc_host_output(ptr, len)` | Adds to the plugin's answer to the current call |
+| `parc_host_log(level, ptr, len)` | Logs a line (level 0 debug … 3 error); the CLI shows it as a warning, the server returns it with the result's warnings |
+| `parc_host_fragment_get(id_ptr, id_len) -> len` | The fragment (any unique ID prefix) as JSON |
+| `parc_host_fragment_search(query_ptr, query_len) -> len` | The results of a [search query]({{ '/search-dsl/' | url }}) as JSON, as `parc search --json` prints them |
+| `parc_host_fragment_list(ptr, len) -> len` | Every fragment ID, as a JSON array (the argument is unused) |
+| `parc_host_fragment_create(json_ptr, json_len) -> len` | Saves a new fragment given as JSON; the result is `{"fragment": …, "warnings": […]}` |
+| `parc_host_fragment_update(json_ptr, json_len) -> len` | Saves changes to an existing fragment; the same result |
+| `parc_host_read_result(ptr, len) -> copied` | Copies the last fragment call's result into the plugin's memory |
 
-Build with `cargo build --target wasm32-unknown-unknown --release` and install the resulting `.wasm` plus a `plugin.toml` with `parc plugin install ./target/wasm32-unknown-unknown/release/`.
+A fragment call returns the length of its result, or -1 when the manifest doesn't allow it or it fails. The result isn't in the plugin's memory yet: allocate that many bytes and call `parc_host_read_result` to copy it there. A call doesn't touch what the plugin has output so far. Creating and updating save as every other write does: the fragment is checked against its type, hook scripts run and the index follows. Plugins aren't called for a plugin's own writes.
 
 ## Configuration
 
@@ -129,7 +133,7 @@ plugins:
     threshold: 5
 ```
 
-parc passes the matching subtree to the plugin's `init(config: serde_json::Value)` callback when the plugin is loaded. Updates to `config.yml` only take effect the next time the plugin is loaded — `parc reindex` reloads plugins as a side effect.
+parc passes the matching subtree as JSON to the plugin's `parc_plugin_init` when it loads the plugin, which the CLI does for each command, so a change to `config.yml` takes effect with the next one.
 
 ## When plugins make sense
 

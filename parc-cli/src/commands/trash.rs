@@ -1,9 +1,8 @@
 use std::path::Path;
 
 use anyhow::Result;
+use parc_core::display::short_id;
 use parc_core::fragment;
-use parc_core::index;
-use parc_core::secure_fs;
 
 use crate::render::sanitize_terminal_text;
 
@@ -27,30 +26,8 @@ pub fn run(
 }
 
 fn run_list(vault: &Path, json: bool) -> Result<()> {
-    let trash_dir = vault.join("trash");
-    if !trash_dir.is_dir() {
-        if json {
-            println!("[]");
-        } else {
-            println!("Trash is empty.");
-        }
-        return Ok(());
-    }
-
-    let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&trash_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "md") {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Ok(frag) = fragment::parse_fragment(&content) {
-                    entries.push(frag);
-                }
-            }
-        }
-    }
-
-    entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let id_len = parc_core::config::load_config(vault)?.id_display_length;
+    let entries = fragment::list_trash(vault)?;
 
     if json {
         let json_val: Vec<serde_json::Value> = entries
@@ -73,7 +50,7 @@ fn run_list(vault: &Path, json: bool) -> Result<()> {
             "ID", "TYPE", "TITLE", "DELETED"
         );
         for f in &entries {
-            let short_id = &f.id[..8.min(f.id.len())];
+            let short_id = short_id(&f.id, id_len);
             let safe_title = sanitize_terminal_text(&f.title);
             let title = if safe_title.chars().count() > 40 {
                 format!("{}...", safe_title.chars().take(37).collect::<String>())
@@ -95,49 +72,21 @@ fn run_list(vault: &Path, json: bool) -> Result<()> {
 }
 
 fn run_purge(vault: &Path, id: Option<&str>, json: bool) -> Result<()> {
-    let trash_dir = vault.join("trash");
+    let id_len = parc_core::config::load_config(vault)?.id_display_length;
+    let mut writer = crate::hooks::cli_writer(vault);
 
     if let Some(prefix) = id {
-        // Purge a specific fragment
-        let upper = prefix.to_uppercase();
-        let mut found = false;
-        if trash_dir.is_dir() {
-            for entry in std::fs::read_dir(&trash_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if stem.starts_with(&upper) {
-                        std::fs::remove_file(&path)?;
-                        if json {
-                            let json_val = serde_json::json!({
-                                "purged": stem,
-                            });
-                            println!("{}", serde_json::to_string_pretty(&json_val)?);
-                        } else {
-                            println!("Purged {}", &stem[..8.min(stem.len())]);
-                        }
-                        found = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if !found {
-            anyhow::bail!("fragment '{}' not found in trash", prefix);
+        let purged = writer.purge(prefix)?;
+        if json {
+            let json_val = serde_json::json!({
+                "purged": purged,
+            });
+            println!("{}", serde_json::to_string_pretty(&json_val)?);
+        } else {
+            println!("Purged {}", short_id(&purged, id_len));
         }
     } else {
-        // Purge all
-        let mut count = 0;
-        if trash_dir.is_dir() {
-            for entry in std::fs::read_dir(&trash_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension().is_some_and(|e| e == "md") {
-                    std::fs::remove_file(&path)?;
-                    count += 1;
-                }
-            }
-        }
+        let count = writer.empty_trash()?;
         if json {
             let json_val = serde_json::json!({
                 "purged_count": count,
@@ -152,44 +101,18 @@ fn run_purge(vault: &Path, id: Option<&str>, json: bool) -> Result<()> {
 }
 
 fn run_restore(vault: &Path, id: &str, json: bool) -> Result<()> {
-    let upper = id.to_uppercase();
-    let trash_dir = vault.join("trash");
-    let fragments_dir = vault.join("fragments");
-
-    if !trash_dir.is_dir() {
-        anyhow::bail!("fragment '{}' not found in trash", id);
+    let id_len = parc_core::config::load_config(vault)?.id_display_length;
+    let mut writer = crate::hooks::cli_writer(vault);
+    let frag = writer.restore_from_trash(id)?;
+    if json {
+        let json_val = serde_json::json!({
+            "restored": frag.id,
+        });
+        println!("{}", serde_json::to_string_pretty(&json_val)?);
+    } else {
+        println!("Restored {}", short_id(&frag.id, id_len));
     }
-
-    for entry in std::fs::read_dir(&trash_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-            if stem.starts_with(&upper) {
-                if fragment::validate_id(stem).is_err() {
-                    continue;
-                }
-                let dest = fragments_dir.join(format!("{}.md", stem));
-                secure_fs::rename_private_file(&path, &dest)?;
-
-                // Re-index
-                let frag = fragment::read_fragment(vault, stem)?;
-                let conn = index::open_index(vault)?;
-                index::index_fragment_auto(&conn, &frag, vault)?;
-
-                if json {
-                    let json_val = serde_json::json!({
-                        "restored": stem,
-                    });
-                    println!("{}", serde_json::to_string_pretty(&json_val)?);
-                } else {
-                    println!("Restored {}", &stem[..8.min(stem.len())]);
-                }
-                return Ok(());
-            }
-        }
-    }
-
-    anyhow::bail!("fragment '{}' not found in trash", id);
+    Ok(())
 }
 
 #[cfg(test)]

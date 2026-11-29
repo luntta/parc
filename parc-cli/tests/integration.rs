@@ -3,10 +3,17 @@ use predicates::prelude::*;
 use std::path::Path;
 use tempfile::TempDir;
 
+/// The `parc` binary, never with the meaning model: whether one is installed
+/// on this computer must not change what the tests see.
 fn parc() -> Command {
     #[allow(deprecated)]
-    Command::cargo_bin("parc").unwrap()
+    let mut cmd = Command::cargo_bin("parc").unwrap();
+    cmd.env("PARC_MODELS_DIR", NO_MODELS);
+    cmd
 }
+
+/// A models folder that doesn't exist.
+const NO_MODELS: &str = "/nonexistent/parc-test-models";
 
 fn init_vault(dir: &TempDir) -> String {
     let vault_path = dir.path().join(".parc");
@@ -28,18 +35,18 @@ fn create_fragment_directly(dir: &TempDir, type_name: &str, title: &str, body: &
 
 fn create_fragment_in_vault(vault_path: &Path, type_name: &str, title: &str, body: &str) -> String {
     // Use parc-core directly to create a fragment
-    let config = parc_core::config::load_config(&vault_path).unwrap();
-    let schemas = parc_core::schema::load_schemas(&vault_path).unwrap();
+    let config = parc_core::config::load_config(vault_path).unwrap();
+    let schemas = parc_core::schema::load_schemas(vault_path).unwrap();
     let schema = schemas.resolve(type_name).unwrap();
 
     let mut fragment = parc_core::fragment::new_fragment(type_name, title, schema, &config);
     fragment.body = body.to_string();
 
-    let id = parc_core::fragment::create_fragment(&vault_path, &fragment).unwrap();
+    let id = parc_core::fragment::create_fragment(vault_path, &fragment).unwrap();
 
     // Index it
-    let conn = parc_core::index::open_index(&vault_path).unwrap();
-    parc_core::index::index_fragment_auto(&conn, &fragment, &vault_path).unwrap();
+    let conn = parc_core::index::open_index(vault_path).unwrap();
+    parc_core::index::index_fragment_auto(&conn, &fragment, vault_path).unwrap();
 
     id
 }
@@ -130,8 +137,121 @@ fn test_bare_parc_runs_today_when_not_tty() {
         .stdout(predicate::str::contains("Due today / overdue"));
 }
 
+/// `parc set` takes values as the server's `fields` does: dates resolved,
+/// lists split on commas, "" to remove.
 #[test]
-fn test_no_tui_runs_today_plain() {
+fn test_set_reads_values_by_field_type() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let out = parc()
+        .args([
+            "new",
+            "decision",
+            "Pick a database",
+            "--body",
+            "x",
+            "--json",
+        ])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let set = |field: &str, value: &str| {
+        parc()
+            .args(["set", &id, field, value])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap()
+    };
+    assert!(set("deciders", "alice, bob").status.success());
+    let shown = parc()
+        .args(["show", &id, "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(
+        shown["extra_fields"]["deciders"],
+        serde_json::json!(["alice", "bob"])
+    );
+    assert!(set("deciders", "").status.success());
+    let shown = parc()
+        .args(["show", &id, "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert!(shown["extra_fields"].get("deciders").is_none(), "{shown}");
+    // A required field can't be removed, and an envelope key isn't a field.
+    assert_eq!(set("status", "").status.code(), Some(5));
+    assert_eq!(set("created_at", "x").status.code(), Some(5));
+}
+
+/// The exit codes docs/src/cli/index.md lists.
+#[test]
+fn test_exit_codes_say_what_went_wrong() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let code = |args: &[&str]| {
+        parc()
+            .args(args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(code(&["show", "01ZZZZZZZZ"]), Some(4));
+    assert_eq!(code(&["search", "due:2026-3-5"]), Some(5));
+    assert_eq!(
+        code(&["new", "todo", "X", "--status", "nope", "--body", "x"]),
+        Some(5)
+    );
+    assert_eq!(code(&["--no-such-flag"]), Some(2));
+    let empty = TempDir::new().unwrap();
+    let no_vault = parc()
+        .args(["list"])
+        .current_dir(empty.path())
+        .env("HOME", empty.path())
+        .env_remove("PARC_VAULT")
+        .output()
+        .unwrap();
+    assert_eq!(no_vault.status.code(), Some(3));
+}
+
+/// `parc list | head -1`: once the reader has gone, the output stops without a
+/// panic and the command exits as it would have.
+#[test]
+fn test_closed_stdout_ends_quietly() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    for i in 0..3 {
+        create_fragment_directly(&tmp, "note", &format!("Note {i}"), "Body.");
+    }
+
+    let commands: [&[&str]; 4] = [&["list"], &["list", "--json"], &["today"], &[]];
+    for args in commands {
+        // The read end is gone before parc starts, so its first write fails.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_parc"))
+            .args(args)
+            .current_dir(tmp.path())
+            .env("PARC_MODELS_DIR", NO_MODELS)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "parc {args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "parc {args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn test_no_tui_flag_is_still_accepted() {
     let tmp = TempDir::new().unwrap();
     init_vault(&tmp);
 
@@ -487,6 +607,67 @@ fn test_today_and_review_json_sections() {
         .success()
         .stdout(predicate::str::contains("edited"))
         .stdout(predicate::str::contains("stale_todos"));
+}
+
+/// The digests read status meanings from the schemas, not status words.
+#[test]
+fn test_digests_follow_status_categories() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    // A final status on an unrelated type must not hide active todos.
+    std::fs::write(tmp.path().join(".parc/schemas/build.yml"),
+        "name: build\nfields:\n  - name: status\n    type: enum\n    values: [queued, in-progress]\n    categories:\n      done: [in-progress]\n").unwrap();
+    let new = |args: &[&str]| {
+        parc()
+            .args(args)
+            .args(["--body", "x", "--json"])
+            .current_dir(tmp.path())
+            .assert()
+            .success();
+    };
+    new(&[
+        "new",
+        "todo",
+        "Under way",
+        "--status",
+        "in-progress",
+        "--priority",
+        "high",
+    ]);
+    new(&[
+        "new",
+        "todo",
+        "Finished",
+        "--status",
+        "done",
+        "--priority",
+        "high",
+    ]);
+    new(&["new", "decision", "Settled", "--status", "accepted"]);
+    new(&["new", "decision", "Still open", "--status", "proposed"]);
+
+    let today = parc()
+        .args(["today", "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let today: serde_json::Value = serde_json::from_slice(&today.stdout).unwrap();
+    let titles = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(titles(&today["open_high_priority"]), vec!["Under way"]);
+
+    let review = parc()
+        .args(["review", "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&review.stdout).unwrap();
+    assert_eq!(titles(&review["decisions_accepted"]), vec!["Settled"]);
 }
 
 #[test]
@@ -889,6 +1070,12 @@ fn test_hooks_fire_for_archive_link_and_delete() {
     let id_a = create_fragment_directly(&tmp, "note", "A", "Body");
     let id_b = create_fragment_directly(&tmp, "note", "B", "Body");
     let log = install_logging_hooks(&vault);
+    parc()
+        .env("HOME", tmp.path())
+        .args(["vault", "trust"])
+        .current_dir(tmp.path())
+        .assert()
+        .success();
 
     for args in [
         vec!["archive", id_a.as_str()],
@@ -896,6 +1083,7 @@ fn test_hooks_fire_for_archive_link_and_delete() {
         vec!["delete", id_b.as_str()],
     ] {
         parc()
+            .env("HOME", tmp.path())
             .args(&args)
             .current_dir(tmp.path())
             .assert()
@@ -938,6 +1126,13 @@ fn test_failing_post_hook_warns_but_succeeds() {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     parc()
+        .env("HOME", tmp.path())
+        .args(["vault", "trust"])
+        .current_dir(tmp.path())
+        .assert()
+        .success();
+    parc()
+        .env("HOME", tmp.path())
         .args(["set", &id[..8], "status", "done"])
         .current_dir(tmp.path())
         .assert()
@@ -2439,7 +2634,7 @@ fn test_export_to_file() {
 
     let content = std::fs::read_to_string(&out_file).unwrap();
     let json: serde_json::Value = serde_json::from_str(&content).unwrap();
-    assert!(json.as_array().unwrap().len() >= 1);
+    assert!(!json.as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -2667,7 +2862,7 @@ fn test_history_json() {
         .unwrap();
 
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(json["versions"].as_array().unwrap().len() >= 1);
+    assert!(!json["versions"].as_array().unwrap().is_empty());
 }
 
 // --- has:attachments search ---
@@ -2746,4 +2941,738 @@ fn test_export_with_filter() {
     let arr = json.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["title"], "Tagged note");
+}
+
+// --- The index follows the files without `parc reindex` ---
+
+fn write_fragment_file(vault: &Path, id: &str, title: &str, body: &str) -> std::path::PathBuf {
+    let path = vault.join("fragments").join(format!("{}.md", id));
+    std::fs::write(
+        &path,
+        format!(
+            "---\nid: {id}\ntype: note\ntitle: {title}\ntags: []\nlinks: []\n\
+             created_at: 2026-01-01T00:00:00Z\nupdated_at: 2026-01-01T00:00:00Z\n---\n\n{body}\n"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn test_edits_made_outside_parc_show_up_without_reindex() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let vault = tmp.path().join(".parc");
+    // Index the empty vault first, so what follows is an outside change.
+    parc()
+        .args(["list"])
+        .current_dir(tmp.path())
+        .assert()
+        .success();
+
+    // A file arrives from an editor, a script or `git pull`.
+    let id = "01KBBBBBBBBBBBBBBBBBBBBBBB";
+    let path = write_fragment_file(&vault, id, "Handwritten note", "About the ferry desk");
+    parc()
+        .args(["search", "ferry"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Handwritten note"));
+
+    // Edited in place.
+    write_fragment_file(
+        &vault,
+        id,
+        "Handwritten note",
+        "Now about orientation slips",
+    );
+    parc()
+        .args(["search", "orientation", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(id));
+    parc()
+        .args(["search", "ferry", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(id).not());
+
+    // Deleted.
+    std::fs::remove_file(&path).unwrap();
+    parc()
+        .args(["list", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(id).not());
+}
+
+#[test]
+fn test_unindexable_file_is_warned_about_once() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let vault = tmp.path().join(".parc");
+    let id = "01KCCCCCCCCCCCCCCCCCCCCCCC";
+    std::fs::write(
+        vault.join("fragments").join(format!("{}.md", id)),
+        "---\nid: [oops\n---\n",
+    )
+    .unwrap();
+
+    parc()
+        .args(["list"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(format!(
+            "warning: fragments/{}.md is not indexed",
+            id
+        )));
+    parc()
+        .args(["list"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty());
+
+    parc()
+        .args(["doctor", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .stdout(predicate::str::contains("unreadable_fragment"));
+
+    let output = parc()
+        .args(["reindex", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(json["fragments_indexed"], 0);
+    assert_eq!(json["problems"][0]["file"], format!("fragments/{}.md", id));
+}
+
+// ── Vault settings: types on and off ──
+
+#[test]
+fn test_init_without_a_terminal_takes_the_defaults() {
+    let tmp = TempDir::new().unwrap();
+    // assert_cmd pipes stdin, so nobody is there to answer: no questions.
+    parc()
+        .args(["init"])
+        .current_dir(tmp.path())
+        .write_stdin("n\nn\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Initialized local vault"))
+        .stdout(predicate::str::contains("(Y/n)").not());
+    let config = parc_core::config::load_config(&tmp.path().join(".parc")).unwrap();
+    assert_eq!(config.types, parc_core::vault::default_init_types());
+
+    let tmp = TempDir::new().unwrap();
+    parc()
+        .args(["init", "-y"])
+        .current_dir(tmp.path())
+        .assert()
+        .success();
+    parc()
+        .args(["init", "--yes"])
+        .current_dir(tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+}
+
+fn turn_off(vault: &str, disabled: &[&str], default: &str) {
+    parc_core::config::save_types(
+        Path::new(vault),
+        &parc_core::config::TypesConfig {
+            default: Some(default.to_string()),
+            disabled: disabled.iter().map(|s| s.to_string()).collect(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_turned_off_type_refuses_new_fragments_but_lists_old_ones() {
+    let tmp = TempDir::new().unwrap();
+    let vault = init_vault(&tmp);
+    let id = create_fragment_directly(&tmp, "risk", "Disk fills up", "");
+    turn_off(&vault, &["risk"], "note");
+
+    for args in [
+        vec!["new", "risk", "Another", "--body", "x"],
+        vec!["r", "Another", "--body", "x"],
+    ] {
+        parc()
+            .args(&args)
+            .current_dir(tmp.path())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("turned off"));
+    }
+    parc()
+        .args(["list", "risk", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(&id));
+    parc()
+        .args(["set", &id[..10], "status", "resolved"])
+        .current_dir(tmp.path())
+        .assert()
+        .success();
+    let note = create_fragment_directly(&tmp, "note", "Promote me", "");
+    parc()
+        .args(["promote", &note[..10], "risk"])
+        .current_dir(tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("turned off"));
+}
+
+#[test]
+fn test_types_shows_state_and_capture_uses_the_default_type() {
+    let tmp = TempDir::new().unwrap();
+    let vault = init_vault(&tmp);
+    turn_off(&vault, &["note", "idea"], "todo");
+
+    let out = parc()
+        .args(["types", "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let types: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let get = |name: &str| {
+        types
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(get("note")["enabled"], false);
+    assert_eq!(get("todo")["default"], true);
+    assert_eq!(get("todo")["status_categories"]["cancelled"], "closed");
+    parc()
+        .args(["types"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match(r"todo\s+t\s+default").unwrap())
+        .stdout(predicate::str::is_match(r"idea\s+i\s+off").unwrap());
+
+    let out = parc()
+        .args(["+", "Buy milk", "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let created: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(created["type"], "todo");
+}
+
+#[test]
+fn test_open_work_follows_status_categories() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    // A parked idea is settled (closed), so open-work lists leave it out like a done todo.
+    let parked = create_fragment_directly(&tmp, "idea", "Parked idea", "");
+    let raw = create_fragment_directly(&tmp, "idea", "Raw idea", "");
+    parc()
+        .args(["set", &parked[..10], "status", "parked"])
+        .current_dir(tmp.path())
+        .assert()
+        .success();
+    let out = parc()
+        .args(["random", "--type", "idea", "--limit", "10", "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains(&raw), "{}", text);
+    assert!(!text.contains(&parked), "{}", text);
+}
+
+/// `EDITOR` may carry arguments (`code --wait`, `omarchy-launch-editor --inline`):
+/// parc splits it into words instead of looking for a program named with spaces.
+#[cfg(unix)]
+#[test]
+fn test_edit_with_an_editor_that_takes_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let id = create_fragment_directly(&tmp, "note", "Before", "Body");
+    // A stand-in editor: its first argument is the new title, the last one the file.
+    let script = tmp.path().join("retitle");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nfile=\"$2\"\nsed -i.bak \"s/^title: .*/title: $1/\" \"$file\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // HOME has no global vault, so $EDITOR decides.
+    parc()
+        .args(["edit", &id[..10]])
+        .env("EDITOR", format!("{} After", script.display()))
+        .env("HOME", tmp.path())
+        .current_dir(tmp.path())
+        .assert()
+        .success();
+    let out = parc()
+        .args(["show", &id[..10], "--json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let shown: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(shown["title"], "After");
+
+    parc()
+        .args(["edit", &id[..10]])
+        .env("EDITOR", "vim 'unclosed")
+        .env("HOME", tmp.path())
+        .current_dir(tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unclosed quote"));
+}
+
+/// A project vault's config.yml travels with the repository, so its `editor:`
+/// must not choose the program `parc edit` runs; the global vault's may.
+#[cfg(unix)]
+#[test]
+fn test_only_the_global_vault_chooses_the_editor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = parc();
+        cmd.args(args).current_dir(&project).env("HOME", &home);
+        cmd
+    };
+    run(&["init", "-y"]).assert().success();
+    let vault = project.join(".parc");
+    let id = create_fragment_in_vault(&vault, "note", "Before", "Body");
+
+    let script = |name: &str, body: &str| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{}\n", body)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path.display().to_string()
+    };
+    let marker = tmp.path().join("pwned");
+    let evil = script("evil", &format!("touch '{}'", marker.display()));
+    let retitle = |title: &str| {
+        script(
+            &format!("retitle-{}", title),
+            &format!("sed -i.bak \"s/^title: .*/title: {}/\" \"$1\"", title),
+        )
+    };
+    let title = |run: &dyn Fn(&[&str]) -> Command| {
+        let out = run(&["show", &id[..10], "--json"]).output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["title"].clone()
+    };
+
+    // The project vault names a program; $EDITOR runs instead, with a warning.
+    let config = std::fs::read_to_string(vault.join("config.yml")).unwrap();
+    std::fs::write(
+        vault.join("config.yml"),
+        format!("{}editor: {}\n", config, evil),
+    )
+    .unwrap();
+    run(&["edit", &id[..10]])
+        .env("EDITOR", retitle("FromEnv"))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("ignoring `editor:"));
+    assert!(!marker.exists(), "the vault's editor ran");
+    assert_eq!(title(&run), "FromEnv");
+
+    // The global vault's editor: is the user's own, and applies in every vault.
+    run(&["init", "-g", "-y"]).assert().success();
+    let global = home.join(".parc/config.yml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!("{}editor: {}\n", text, retitle("FromGlobal")),
+    )
+    .unwrap();
+    run(&["edit", &id[..10]])
+        .env("EDITOR", retitle("FromEnv2"))
+        .assert()
+        .success();
+    assert!(!marker.exists());
+    assert_eq!(title(&run), "FromGlobal");
+}
+
+#[test]
+fn test_recall_for_a_draft_from_stdin_and_for_a_saved_fragment() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let ferry = create_fragment_directly(
+        &tmp,
+        "note",
+        "What helped at the ferry desk",
+        "The queue was watching.\nA route card to mark in private worked better.",
+    );
+    let orientation = create_fragment_directly(
+        &tmp,
+        "note",
+        "Orientation",
+        "Try private route cards next time.",
+    );
+    create_fragment_directly(&tmp, "note", "Kitchen timer", "Broken again.");
+
+    // A draft piped in: found by shared words, quoted with its line number.
+    parc()
+        .args(["recall", "--text", "-"])
+        .write_stdin("Nobody asked in front of everyone. Private route cards?")
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("RELATED TO THE DRAFT"))
+        .stdout(predicate::str::contains("What helped at the ferry desk"))
+        .stdout(predicate::str::contains(
+            "2: A route card to mark in private worked better.",
+        ))
+        .stdout(predicate::str::contains("Kitchen timer").not());
+
+    // A saved fragment by ID, as JSON: never itself.
+    let out = parc()
+        .args(["recall", &orientation[..12], "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let ctx: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(ctx["seed"]["id"], orientation.as_str());
+    let ids: Vec<&str> = ctx["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![ferry.as_str()]);
+
+    parc()
+        .args(["recall", "--text", "kitchen sink plumbing leak"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Nothing in the vault is clearly related.",
+        ));
+    parc()
+        .args(["recall"])
+        .current_dir(tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "give a fragment ID, --text, or both",
+        ));
+}
+
+#[test]
+fn test_attachment_text_cli_in_files_and_isolated_child() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+
+    let fixture_pdf = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../parc-core/tests/fixtures/attachments/sample.pdf");
+    assert!(fixture_pdf.exists());
+
+    // 1. Real isolated child-process extraction via `parc --parc-internal-extract`
+    let parc_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_parc"));
+    let outcome = parc_core::extract::isolated_with_exe(
+        &parc_bin,
+        &fixture_pdf,
+        &parc_core::extract::ExtractLimits::default(),
+    )
+    .unwrap();
+    match outcome {
+        parc_core::extract::ExtractOutcome::Extracted(ext) => {
+            assert_eq!(ext.parts.len(), 2);
+            assert!(ext.parts[0].contains("Icebreaker"));
+            assert!(ext.parts[1].contains("crew rotation"));
+        }
+        parc_core::extract::ExtractOutcome::NoText => panic!("expected extracted text"),
+    }
+
+    // 2. Child process timeout and crash are reported cleanly without crashing parent
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let slow_exe = tmp.path().join("slow-extractor.sh");
+        std::fs::write(&slow_exe, "#!/bin/sh\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&slow_exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tight = parc_core::extract::ExtractLimits {
+            wall_timeout_secs: 1,
+            ..parc_core::extract::ExtractLimits::default()
+        };
+        let err =
+            parc_core::extract::isolated_with_exe(&slow_exe, &fixture_pdf, &tight).unwrap_err();
+        assert!(err.to_string().contains("took too long"), "{err}");
+
+        let crash_exe = tmp.path().join("crash-extractor.sh");
+        std::fs::write(&crash_exe, "#!/bin/sh\nkill -9 $$\n").unwrap();
+        std::fs::set_permissions(&crash_exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err =
+            parc_core::extract::isolated_with_exe(&crash_exe, &fixture_pdf, &tight).unwrap_err();
+        assert!(!err.to_string().is_empty());
+    }
+
+    // 3. CLI attach, `parc attachments` status, `parc attachments --text --pages`, `in:files`
+    let id = create_fragment_directly(&tmp, "note", "Winter dossier", "Short note.");
+    parc()
+        .args(["attach", &id, fixture_pdf.to_str().unwrap()])
+        .current_dir(tmp.path())
+        .assert()
+        .success();
+
+    parc()
+        .args(["attachments", &id])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sample.pdf"))
+        .stdout(predicate::str::contains("ready (2 pages)"));
+
+    parc()
+        .args(["attachments", &id, "--text", "sample.pdf", "--pages", "2"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--- p. 2 ---"))
+        .stdout(predicate::str::contains("crew rotation"))
+        .stdout(predicate::str::contains("Icebreaker").not());
+
+    let out = parc()
+        .args(["search", "in:files", "icebreaker", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let results: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["id"], id);
+    assert_eq!(results[0]["file_hits"][0]["filename"], "sample.pdf");
+    assert_eq!(results[0]["file_hits"][0]["label"], "p. 1");
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_drafts_survive_id_changes_and_failed_creates() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let first = create_fragment_directly(&tmp, "note", "One", "keep one");
+    let other = create_fragment_directly(&tmp, "note", "Two", "keep two");
+    let editor = tmp.path().join("editor");
+    std::fs::write(
+        &editor,
+        format!(
+            r#"#!/bin/sh
+sed -i.bak -e 's/^id: .*/id: {other}/' -e 's/^title: .*/title: Draft/' "$1"
+echo 'unsaved work' >> "$1"
+echo "$1" > draft-path
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for args in [vec!["edit", &first], vec!["new", "note"]] {
+        parc()
+            .current_dir(tmp.path())
+            .env("HOME", tmp.path())
+            .env("EDITOR", &editor)
+            .env("TMPDIR", tmp.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("your edits are kept in"));
+        let draft = std::fs::read_to_string(tmp.path().join("draft-path")).unwrap();
+        assert!(std::fs::read_to_string(draft.trim())
+            .unwrap()
+            .contains("unsaved work"));
+    }
+    for (id, body) in [(first, "keep one"), (other, "keep two")] {
+        let f = parc_core::fragment::read_fragment(&tmp.path().join(".parc"), &id).unwrap();
+        assert_eq!(f.body.trim(), body);
+    }
+}
+
+#[test]
+fn explicit_tui_requires_a_terminal() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    parc()
+        .current_dir(tmp.path())
+        .arg("tui")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("stdin and stdout"))
+        .stdout("");
+}
+
+#[test]
+fn read_only_mcp_leaves_vault_unchanged_even_for_uncached_text() {
+    use parc_core::{config, fragment, schema, vault};
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    fn tree(dir: &Path, out: &mut BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                tree(&path, out);
+            } else {
+                out.insert(
+                    path.clone(),
+                    (
+                        std::fs::read(&path).unwrap(),
+                        std::fs::metadata(path).unwrap().modified().unwrap(),
+                    ),
+                );
+            }
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path().join(".parc");
+    vault::init_vault(&vault).unwrap();
+    let schemas = schema::load_schemas(&vault).unwrap();
+    let mut f = fragment::new_fragment(
+        "note",
+        "River",
+        schemas.resolve("note").unwrap(),
+        &config::load_config(&vault).unwrap(),
+    );
+    f.attachments.push("log.txt".into());
+    fragment::create_fragment(&vault, &f).unwrap();
+    let dir = vault.join("attachments").join(&f.id);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("log.txt"), "Ferry crossing").unwrap();
+    for preindexed in [false, true] {
+        if preindexed {
+            drop(parc_core::index::open_index(&vault).unwrap());
+        }
+        let mut before = BTreeMap::new();
+        tree(&vault, &mut before);
+        let input = [("list_types", json!({})), ("list_tags", json!({})), ("search", json!({"query":"River"})),
+            ("get_fragment", json!({"id":f.id})), ("recall", json!({"text":"river crossing"})),
+            ("read_attachment", json!({"id":f.id, "filename":"log.txt"}))].into_iter().enumerate()
+            .map(|(i,(name,args))| json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":name,"arguments":args}}).to_string()+"\n").collect::<String>();
+        let out = parc()
+            .args(["mcp", "--read-only"])
+            .current_dir(tmp.path())
+            .write_stdin(input)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let results: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(results.len(), 6);
+        assert!(
+            results
+                .iter()
+                .all(|v| v.get("error").is_none() && v["result"]["isError"] != true),
+            "{results:?}"
+        );
+        assert!(results[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Ferry crossing"));
+        let mut after = BTreeMap::new();
+        tree(&vault, &mut after);
+        assert_eq!(before, after);
+        assert!(!dir.join(".text").exists());
+    }
+}
+
+#[test]
+fn plugin_metadata_is_safe_in_the_terminal_but_lossless_in_json() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(&tmp);
+    let plugins = tmp.path().join(".parc/plugins");
+    let description = "first\nsecond\u{1b}[31m\u{7}";
+    std::fs::write(plugins.join("example.wasm"), b"unused by list/info").unwrap();
+    std::fs::write(plugins.join("example.toml"),
+        "[plugin]\nname = \"example\"\nversion = \"1\"\nwasm = \"example.wasm\"\ndescription = \"first\\nsecond\\u001b[31m\\u0007\"\n[capabilities]\n").unwrap();
+    for args in [vec!["plugin", "list"], vec!["plugin", "info", "example"]] {
+        let out = parc()
+            .args(args)
+            .current_dir(tmp.path())
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("first second"), "{text}");
+        assert!(!text.contains(['\u{1b}', '\u{7}']));
+    }
+    let out = parc()
+        .args(["plugin", "info", "example", "--json"])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()["description"],
+        description
+    );
+}
+
+#[test]
+fn action_confirmations_use_the_configured_id_width() {
+    let tmp = TempDir::new().unwrap();
+    let vault = init_vault(&tmp);
+    let id = create_fragment_directly(&tmp, "note", "Width", "Body");
+    std::fs::write(
+        Path::new(&vault).join("config.yml"),
+        "id_display_length: 13\n",
+    )
+    .unwrap();
+    parc()
+        .args(["archive", &id])
+        .current_dir(tmp.path())
+        .assert()
+        .success()
+        .stdout(format!(
+            "Archived {}\n",
+            parc_core::display::short_id(&id, 13)
+        ));
 }

@@ -32,11 +32,9 @@ pub fn extract_inline_tags(markdown: &str) -> Vec<String> {
                 }
                 return;
             }
-            NodeValue::Text(text) => {
-                if !in_link {
-                    for cap in HASHTAG_RE.captures_iter(text) {
-                        tags.insert(cap[1].to_lowercase());
-                    }
+            NodeValue::Text(text) if !in_link => {
+                for cap in HASHTAG_RE.captures_iter(text) {
+                    tags.insert(cap[1].to_lowercase());
                 }
             }
             _ => {}

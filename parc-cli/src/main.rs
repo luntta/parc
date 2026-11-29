@@ -1,10 +1,50 @@
+// `println!` and `print!` for the whole CLI, shadowing std's. They are defined
+// before the modules so every module uses them. Once the reader of stdout has
+// gone (`parc list | head -1`), the rest of the output is dropped instead of
+// panicking, and the command finishes its work and exits as it would have.
+// SIGPIPE stays ignored: hooks and the extract worker read their input from
+// stdin, and one that exits without reading it must not kill parc mid-save.
+macro_rules! println {
+    () => {
+        $crate::write_stdout(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::write_stdout(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::write_stdout(format_args!($($arg)*))
+    };
+}
+
 mod commands;
+mod editor;
 pub mod hooks;
 mod render;
 
 use std::ffi::OsString;
-use std::io::{self, IsTerminal};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// What `println!` and `print!` call. A broken pipe closes stdout for the rest
+/// of the run; any other write error panics, as std's macros do.
+fn write_stdout(args: std::fmt::Arguments) {
+    use std::io::Write;
+    if STDOUT_CLOSED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(e) = std::io::stdout().lock().write_fmt(args) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            STDOUT_CLOSED.store(true, Ordering::Relaxed);
+        } else {
+            panic!("failed printing to stdout: {e}");
+        }
+    }
+}
 
 use clap::Parser;
 use parc_core::schema::load_schemas;
@@ -26,8 +66,8 @@ struct Cli {
     #[arg(global = true, short = 'g', long = "global")]
     global_vault: bool,
 
-    /// Disable the TUI for bare `parc`
-    #[arg(global = true, long)]
+    /// No effect: bare `parc` no longer opens the TUI. Kept so scripts that pass it still run.
+    #[arg(global = true, long, hide = true)]
     no_tui: bool,
 
     #[command(subcommand)]
@@ -36,9 +76,13 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Commands {
-    /// Initialize a new vault
-    Init,
-    /// Quickly capture a note
+    /// Initialize a new vault, asking which types to turn on
+    Init {
+        /// Don't ask: turn every built-in type on, with notes as the default
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Quickly capture a fragment of the vault's default type (a note unless changed)
     #[command(name = "+")]
     Capture {
         /// Text to capture. Reads stdin when omitted.
@@ -58,35 +102,8 @@ enum Commands {
     New {
         /// Fragment type (or alias)
         type_name: String,
-        /// Title (positional, takes precedence over --title)
-        title: Option<String>,
-        /// Title (flag alternative)
-        #[arg(long = "title", name = "title_flag")]
-        title_flag: Option<String>,
-        /// Body text (skips $EDITOR)
-        #[arg(long)]
-        body: Option<String>,
-        /// Add tags
-        #[arg(long)]
-        tag: Vec<String>,
-        /// Link to other fragments
-        #[arg(long)]
-        link: Vec<String>,
-        /// Due date (YYYY-MM-DD)
-        #[arg(long)]
-        due: Option<String>,
-        /// Priority level
-        #[arg(long)]
-        priority: Option<String>,
-        /// Status
-        #[arg(long)]
-        status: Option<String>,
-        /// Assignee
-        #[arg(long)]
-        assignee: Option<String>,
-        /// Output as JSON
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        args: commands::new::NewArgs,
     },
     /// Convert a fragment to another type
     Promote {
@@ -155,7 +172,8 @@ enum Commands {
         id: String,
         /// Field name
         field: String,
-        /// New value
+        /// New value: a date as --due takes it, a comma-separated list for a
+        /// list field, or "" to remove the field
         value: String,
         /// Output as JSON
         #[arg(long)]
@@ -177,6 +195,12 @@ enum Commands {
         /// Limit results
         #[arg(long)]
         limit: Option<usize>,
+    },
+    /// Sweep <vault>/inbox/ and list open sources
+    Inbox {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Show today's resurfacing digest
     Today {
@@ -261,6 +285,28 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Find fragments related to a fragment or to draft text, however old
+    ///
+    /// Matches by shared words, tags and links and, when the meaning model is
+    /// installed (the desktop app's Settings downloads it), by meaning, which
+    /// also finds a note written in other words or another language.
+    Recall {
+        /// Fragment ID or prefix (with --text: the fragment the draft edits)
+        id: Option<String>,
+        /// Draft text (title and body) to find related fragments for; - reads stdin
+        #[arg(long)]
+        text: Option<String>,
+        /// The draft's tags (its inline #tags count anyway)
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Most fragments to show (1 to 20)
+        #[arg(long, default_value_t = parc_core::recall::DEFAULT_LIMIT as u64,
+              value_parser = clap::value_parser!(u64).range(1..=parc_core::recall::MAX_LIMIT as u64))]
+        limit: u64,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// List all fragments linking to a given fragment
     Backlinks {
         /// Fragment ID or prefix
@@ -315,10 +361,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// List attachments for a fragment
+    /// List attachments for a fragment, or print an attachment's extracted text
     Attachments {
         /// Fragment ID or prefix
         id: String,
+        /// Print extracted text for this attachment filename
+        #[arg(long)]
+        text: Option<String>,
+        /// Page, slide, or section range for --text (e.g. 3 or 3-5)
+        #[arg(long)]
+        pages: Option<String>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -434,6 +486,12 @@ enum Commands {
         #[arg(long)]
         socket_path: Option<String>,
     },
+    /// Serve the vault to agents over the Model Context Protocol (stdio)
+    Mcp {
+        /// Offer only the tools that read the vault
+        #[arg(long)]
+        read_only: bool,
+    },
     /// Manage plugins
     Plugin {
         #[command(subcommand)]
@@ -455,6 +513,10 @@ enum SchemaCommands {
 
 #[derive(clap::Subcommand)]
 enum VaultCommands {
+    /// Approve the reviewed config, hooks and plugins at this vault path
+    Trust,
+    /// Revoke approval for this vault
+    Untrust,
     /// List all known vaults
     List {
         /// Output as JSON
@@ -513,24 +575,51 @@ enum UpdateCommands {
     },
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!(
+                "Error: {}",
+                parc_core::display::sanitize_terminal_text(&format!("{e:#}"))
+            );
+            std::process::ExitCode::from(exit_code(&e))
+        }
+    }
+}
+
+/// The exit code for an error, as docs/src/cli/index.md lists them: 3 no
+/// vault, 4 no such fragment (or an ambiguous prefix), 5 refused as invalid
+/// (a schema or the search language), 1 anything else. Usage errors are 2,
+/// from clap before `run` starts.
+fn exit_code(e: &anyhow::Error) -> u8 {
+    use parc_core::ParcError;
+    match e.downcast_ref::<ParcError>() {
+        Some(ParcError::VaultNotFound(_)) => 3,
+        Some(ParcError::FragmentNotFound(_) | ParcError::AmbiguousId(..)) => 4,
+        Some(
+            ParcError::ValidationError(_) | ParcError::ParseError(_) | ParcError::SchemaNotFound(_),
+        ) => 5,
+        _ => 1,
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    parc_core::extract::dispatch_worker();
     let cli = parse_cli();
     let command = cli.command;
 
     match command {
         None => {
             let vault = resolve_cli_vault(cli.vault.as_deref(), cli.global_vault)?;
-            if !cli.no_tui && io::stdout().is_terminal() {
-                commands::tui::run(&vault)
-            } else {
-                commands::today::run(&vault, false)
-            }
+            sync_index(&vault);
+            commands::home::run(&vault)
         }
-        Some(Commands::Init) => {
+        Some(Commands::Init { yes }) => {
             if cli.global_vault && cli.vault.is_some() {
                 anyhow::bail!("--vault and --global/-g are mutually exclusive");
             }
-            commands::init::run(cli.global_vault, cli.vault.as_deref())
+            commands::init::run(cli.global_vault, cli.vault.as_deref(), yes)
         }
         Some(Commands::Completions { shell }) => commands::completions::run(&shell),
         Some(Commands::Version { json }) => commands::version::run(json),
@@ -543,6 +632,8 @@ fn main() -> anyhow::Result<()> {
             commands::vault::run(
                 &vault,
                 subcommand.map(|s| match s {
+                    VaultCommands::Trust => commands::vault::VaultSubcommand::Trust,
+                    VaultCommands::Untrust => commands::vault::VaultSubcommand::Untrust,
                     VaultCommands::List { json } => commands::vault::VaultSubcommand::List { json },
                 }),
                 json,
@@ -551,6 +642,17 @@ fn main() -> anyhow::Result<()> {
         Some(command) => {
             // All other commands: resolve vault once, pass to command
             let vault = resolve_cli_vault(cli.vault.as_deref(), cli.global_vault)?;
+            // These report unindexed files themselves, or (the server) sync
+            // on every request.
+            if !matches!(
+                command,
+                Commands::Reindex { .. }
+                    | Commands::Doctor { .. }
+                    | Commands::Server { .. }
+                    | Commands::Mcp { .. }
+            ) {
+                sync_index(&vault);
+            }
             match command {
                 Commands::Capture {
                     text,
@@ -558,31 +660,7 @@ fn main() -> anyhow::Result<()> {
                     link,
                     json,
                 } => commands::capture::run(&vault, text, tag, link, json),
-                Commands::New {
-                    type_name,
-                    title,
-                    title_flag,
-                    body,
-                    tag,
-                    link,
-                    due,
-                    priority,
-                    status,
-                    assignee,
-                    json,
-                } => commands::new::run(
-                    &vault,
-                    &type_name,
-                    title.or(title_flag),
-                    body,
-                    tag,
-                    link,
-                    due,
-                    priority,
-                    status,
-                    assignee,
-                    json,
-                ),
+                Commands::New { type_name, args } => commands::new::run(&vault, &type_name, args),
                 Commands::Promote {
                     id,
                     new_type,
@@ -617,6 +695,7 @@ fn main() -> anyhow::Result<()> {
                     sort,
                     limit,
                 } => commands::search::run(&vault, query, json, sort, limit),
+                Commands::Inbox { json } => commands::inbox::run(&vault, json),
                 Commands::Today { json } => commands::today::run(&vault, json),
                 Commands::Tui => commands::tui::run(&vault),
                 Commands::Due { bucket, json } => commands::due::run(&vault, bucket, json),
@@ -641,6 +720,13 @@ fn main() -> anyhow::Result<()> {
                     commands::unlink::run(&vault, &id_a, &id_b, json)
                 }
                 Commands::Backlinks { id, json } => commands::backlinks::run(&vault, &id, json),
+                Commands::Recall {
+                    id,
+                    text,
+                    tags,
+                    limit,
+                    json,
+                } => commands::recall::run(&vault, id, text, tags, limit as usize, json),
                 Commands::Doctor { json } => commands::doctor::run(&vault, json),
                 Commands::History {
                     id,
@@ -659,9 +745,12 @@ fn main() -> anyhow::Result<()> {
                 Commands::Detach { id, filename, json } => {
                     commands::attach::run_detach(&vault, &id, &filename, json)
                 }
-                Commands::Attachments { id, json } => {
-                    commands::attach::run_attachments(&vault, &id, json)
-                }
+                Commands::Attachments {
+                    id,
+                    text,
+                    pages,
+                    json,
+                } => commands::attach::run_attachments(&vault, &id, text, pages, json),
                 Commands::Schema { subcommand } => match subcommand {
                     SchemaCommands::Add { path } => commands::schema::run_add(&vault, &path),
                 },
@@ -694,6 +783,7 @@ fn main() -> anyhow::Result<()> {
                     socket,
                     socket_path,
                 } => commands::server::run(&vault, socket, socket_path),
+                Commands::Mcp { read_only } => parc_server::mcp::run_stdio(vault, read_only),
                 Commands::Plugin { subcommand } => match subcommand {
                     PluginCommands::List { json } => commands::plugin::run_list(&vault, json),
                     PluginCommands::Info { name, json } => {
@@ -707,7 +797,7 @@ fn main() -> anyhow::Result<()> {
                     }
                 },
                 Commands::External(args) => run_external_command(&vault, args),
-                Commands::Init
+                Commands::Init { .. }
                 | Commands::Vault { .. }
                 | Commands::Completions { .. }
                 | Commands::Version { .. }
@@ -761,6 +851,24 @@ where
     normalized
 }
 
+/// Bring the index up to date with the fragment files before a command runs,
+/// and warn about files it can't index: they are left out of every listing and
+/// search until fixed, and each is reported only by the sync that first sees
+/// it. Commands open the index themselves, so a failure here is left for them
+/// to report if they need it.
+fn sync_index(vault: &std::path::Path) {
+    let Ok((_, report)) = parc_core::index::open_index_with_report(vault) else {
+        return;
+    };
+    for problem in &report.problems {
+        eprintln!(
+            "warning: fragments/{} is not indexed: {}",
+            parc_core::display::sanitize_terminal_line(&problem.file_name),
+            parc_core::display::sanitize_terminal_line(&problem.reason)
+        );
+    }
+}
+
 fn resolve_cli_vault(explicit: Option<&std::path::Path>, global: bool) -> anyhow::Result<PathBuf> {
     if global {
         if explicit.is_some() {
@@ -772,39 +880,12 @@ fn resolve_cli_vault(explicit: Option<&std::path::Path>, global: bool) -> anyhow
     Ok(resolve_vault(explicit)?)
 }
 
-/// Clap struct for parsing alias arguments (mirrors `New` variant fields minus `type_name`)
+/// What a type alias (`parc t "Title"`) takes: what `parc new` takes after the type.
 #[derive(Parser, Debug)]
 #[command(no_binary_name = true)]
 struct AliasNewArgs {
-    /// Title (positional)
-    title: Option<String>,
-    /// Title (flag alternative)
-    #[arg(long = "title", name = "title_flag")]
-    title_flag: Option<String>,
-    /// Body text (skips $EDITOR)
-    #[arg(long)]
-    body: Option<String>,
-    /// Add tags
-    #[arg(long)]
-    tag: Vec<String>,
-    /// Link to other fragments
-    #[arg(long)]
-    link: Vec<String>,
-    /// Due date
-    #[arg(long)]
-    due: Option<String>,
-    /// Priority level
-    #[arg(long)]
-    priority: Option<String>,
-    /// Status
-    #[arg(long)]
-    status: Option<String>,
-    /// Assignee
-    #[arg(long)]
-    assignee: Option<String>,
-    /// Output as JSON
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    args: commands::new::NewArgs,
 }
 
 fn run_external_command(vault: &std::path::Path, args: Vec<String>) -> anyhow::Result<()> {
@@ -820,19 +901,7 @@ fn run_external_command(vault: &std::path::Path, args: Vec<String>) -> anyhow::R
             let remaining = &args[1..];
             let alias_args =
                 AliasNewArgs::try_parse_from(remaining).map_err(|e| anyhow::anyhow!("{}", e))?;
-            return commands::new::run(
-                vault,
-                cmd_name,
-                alias_args.title.or(alias_args.title_flag),
-                alias_args.body,
-                alias_args.tag,
-                alias_args.link,
-                alias_args.due,
-                alias_args.priority,
-                alias_args.status,
-                alias_args.assignee,
-                alias_args.json,
-            );
+            return commands::new::run(vault, cmd_name, alias_args.args);
         }
     }
 
@@ -846,9 +915,16 @@ fn run_external_command(vault: &std::path::Path, args: Vec<String>) -> anyhow::R
 
         for pc in &commands {
             if pc.command == *cmd_name {
-                let output = manager.execute_command(&pc.plugin_name, cmd_name, &cmd_args)?;
+                let output = manager.execute_command(&pc.plugin_name, cmd_name, &cmd_args);
+                for warning in manager.take_warnings() {
+                    eprintln!(
+                        "warning: {}",
+                        parc_core::display::sanitize_terminal_line(&warning)
+                    );
+                }
+                let output = output?;
                 if !output.is_empty() {
-                    print!("{}", output);
+                    print!("{}", parc_core::display::sanitize_terminal_text(&output));
                 }
                 return Ok(());
             }

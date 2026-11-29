@@ -25,6 +25,21 @@ pub struct Fragment {
     pub body: String,
 }
 
+/// The frontmatter keys every fragment has, held in [`Fragment`]'s own
+/// members. Anything else in the frontmatter is an `extra_fields` entry, and an
+/// `extra_fields` entry can't use one of these names.
+pub const ENVELOPE_KEYS: [&str; 9] = [
+    "id",
+    "type",
+    "title",
+    "tags",
+    "links",
+    "attachments",
+    "created_at",
+    "updated_at",
+    "created_by",
+];
+
 /// Generate a new ULID string.
 pub fn new_id() -> String {
     ulid::Ulid::new().to_string()
@@ -151,20 +166,9 @@ pub fn parse_fragment(content: &str) -> Result<Fragment, ParcError> {
         .map(|s| s.to_string());
 
     // Remaining fields go into extra_fields
-    let envelope_keys = [
-        "id",
-        "type",
-        "title",
-        "tags",
-        "links",
-        "attachments",
-        "created_at",
-        "updated_at",
-        "created_by",
-    ];
     let mut extra_fields = BTreeMap::new();
     for (key, value) in map {
-        if !envelope_keys.contains(&key.as_str()) {
+        if !ENVELOPE_KEYS.contains(&key.as_str()) {
             extra_fields.insert(key.clone(), value.clone());
         }
     }
@@ -187,8 +191,9 @@ pub fn parse_fragment(content: &str) -> Result<Fragment, ParcError> {
 /// Serialize a fragment to Markdown with YAML frontmatter. Built via
 /// `serde_yaml_ng::Mapping` rather than hand-formatted strings — escapes every
 /// value so attacker-controlled titles, tags, or extra-field contents cannot
-/// inject new top-level frontmatter keys on round-trip.
-pub fn serialize_fragment(fragment: &Fragment) -> String {
+/// inject new top-level frontmatter keys on round-trip. An `extra_fields` entry
+/// named like an envelope key is refused rather than written over the real key.
+pub fn serialize_fragment(fragment: &Fragment) -> Result<String, ParcError> {
     use serde_yaml_ng::Value as Y;
 
     let mut map = serde_yaml_ng::Mapping::new();
@@ -216,6 +221,9 @@ pub fn serialize_fragment(fragment: &Fragment) -> String {
         );
     }
     for (key, value) in &fragment.extra_fields {
+        if ENVELOPE_KEYS.contains(&key.as_str()) {
+            return Err(reserved_field(key));
+        }
         map.insert(Y::from(key.as_str()), json_to_yaml(value));
     }
     map.insert(
@@ -240,7 +248,7 @@ pub fn serialize_fragment(fragment: &Fragment) -> String {
         map.insert(Y::from("created_by"), Y::from(by.as_str()));
     }
 
-    let yaml = serde_yaml_ng::to_string(&Y::Mapping(map)).unwrap_or_else(|_| String::new());
+    let yaml = serde_yaml_ng::to_string(&Y::Mapping(map))?;
 
     let mut out = String::with_capacity(yaml.len() + fragment.body.len() + 16);
     out.push_str("---\n");
@@ -249,11 +257,17 @@ pub fn serialize_fragment(fragment: &Fragment) -> String {
     // sits on its own line.
     out.push_str("---\n");
     if !fragment.body.is_empty() {
-        let body = fragment.body.trim_start_matches('\n');
+        let body = fragment.body.trim_start_matches(['\r', '\n']);
         out.push('\n');
         out.push_str(body);
     }
-    out
+    Ok(out)
+}
+
+fn reserved_field(key: &str) -> ParcError {
+    ParcError::ValidationError(format!(
+        "'{key}' is part of every fragment's frontmatter and can't be a type field"
+    ))
 }
 
 /// Convert a `serde_json::Value` (used for type-specific extra fields) into a
@@ -287,52 +301,82 @@ fn json_to_yaml(value: &Value) -> serde_yaml_ng::Value {
     }
 }
 
+/// Splits `content` into its frontmatter and body. The frontmatter runs from a
+/// first line of `---` to the next line of `---` (either may end in `\r\n` or
+/// trailing spaces, but `----` or `---x` is not one), and the body is what
+/// follows that line. A byte-order mark or blank lines before the first line
+/// are skipped.
 fn split_frontmatter(content: &str) -> Result<(String, String), ParcError> {
-    let content = content.trim_start();
-    if !content.starts_with("---") {
+    let content = content.trim_start_matches('\u{feff}').trim_start();
+    let is_fence = |line: &str| line.trim_end() == "---";
+    let mut lines = content.split_inclusive('\n');
+    let first = lines.next().unwrap_or_default();
+    if !is_fence(first) {
         return Err(ParcError::ValidationError(
             "fragment must start with YAML frontmatter (---)".into(),
         ));
     }
-
-    let after_first = &content[3..];
-    let after_first = after_first.trim_start_matches(['\r', '\n']);
-
-    if let Some(end_pos) = after_first.find("\n---") {
-        let frontmatter = after_first[..end_pos].to_string();
-        let body_start = end_pos + 4; // skip \n---
-        let body = if body_start < after_first.len() {
-            let rest = &after_first[body_start..];
-            // Skip the newline after closing ---
-            rest.strip_prefix('\n').unwrap_or(rest).to_string()
-        } else {
-            String::new()
-        };
-        Ok((frontmatter, body))
-    } else {
-        Err(ParcError::ValidationError(
-            "no closing --- for frontmatter".into(),
-        ))
+    let mut offset = first.len();
+    for line in lines {
+        if is_fence(line) {
+            let frontmatter = content[first.len()..offset].to_string();
+            let body = content[offset + line.len()..].to_string();
+            return Ok((frontmatter, body));
+        }
+        offset += line.len();
     }
+    Err(ParcError::ValidationError(
+        "no closing --- for frontmatter".into(),
+    ))
 }
 
 // --- CRUD operations ---
 
+/// Parse the contents of `fragments/<file_stem>.md`. Beyond [`parse_fragment`],
+/// the file must be UTF-8 and its frontmatter `id` must match its name: a copy
+/// such as `<id>.sync-conflict-….md` carries the original's ID and would
+/// otherwise shadow the original.
+pub fn parse_fragment_file(file_stem: &str, bytes: &[u8]) -> Result<Fragment, ParcError> {
+    let content = std::str::from_utf8(bytes)
+        .map_err(|_| ParcError::ParseError("the file is not UTF-8 text".into()))?;
+    let fragment = parse_fragment(content)?;
+    if fragment.id != file_stem {
+        return Err(ParcError::ValidationError(format!(
+            "its frontmatter id ({}) does not match the file name",
+            fragment.id
+        )));
+    }
+    Ok(fragment)
+}
+
 /// Write a new fragment to disk. Returns the fragment ID.
 pub fn create_fragment(vault: &Path, fragment: &Fragment) -> Result<String, ParcError> {
     validate_id(&fragment.id)?;
-    let content = serialize_fragment(fragment);
-    let path = vault.join("fragments").join(format!("{}.md", fragment.id));
+    let content = serialize_fragment(fragment)?;
+    let path = secure_fs::real_dir(vault, &["fragments"])?.join(format!("{}.md", fragment.id));
     secure_fs::write_private_new(&path, content)?;
     Ok(fragment.id.clone())
 }
 
 /// Read a fragment by full ID or unique prefix.
 pub fn read_fragment(vault: &Path, id_or_prefix: &str) -> Result<Fragment, ParcError> {
-    let full_id = resolve_id(vault, id_or_prefix)?;
-    let path = vault.join("fragments").join(format!("{}.md", full_id));
-    let content = std::fs::read_to_string(&path)?;
-    parse_fragment(&content)
+    let (id, bytes) = read_fragment_bytes(vault, id_or_prefix)?;
+    parse_fragment_file(&id, &bytes)
+}
+
+/// Parse and fingerprint one file snapshot, even if another client replaces it mid-read.
+pub fn read_with_revision(
+    vault: &Path,
+    id_or_prefix: &str,
+) -> Result<(Fragment, String), ParcError> {
+    let (id, bytes) = read_fragment_bytes(vault, id_or_prefix)?;
+    Ok((parse_fragment_file(&id, &bytes)?, content_revision(&bytes)))
+}
+
+fn read_fragment_bytes(vault: &Path, id_or_prefix: &str) -> Result<(String, Vec<u8>), ParcError> {
+    let id = resolve_id(vault, id_or_prefix)?;
+    let path = secure_fs::real_dir(vault, &["fragments"])?.join(format!("{id}.md"));
+    Ok((id, secure_fs::read_regular(path)?))
 }
 
 /// Overwrite a fragment file. Saves a history snapshot before overwriting
@@ -346,9 +390,70 @@ pub fn write_fragment(vault: &Path, fragment: &Fragment) -> Result<(), ParcError
         crate::history::save_snapshot(vault, &fragment.id)?;
     }
 
-    let content = serialize_fragment(fragment);
-    let path = vault.join("fragments").join(format!("{}.md", fragment.id));
-    secure_fs::write_private(&path, content)?;
+    let content = serialize_fragment(fragment)?;
+    let path = secure_fs::real_dir(vault, &["fragments"])?.join(format!("{}.md", fragment.id));
+    secure_fs::write_private_atomic(&path, content)?;
+    Ok(())
+}
+
+/// Sets schema field `name` on `fragment` from a client's `value`, as the
+/// CLI's `set` and the server's `fields` give it: a string for text, choice
+/// and date fields (a date as `--due` takes it: `YYYY-MM-DD` or a shorthand
+/// such as `tomorrow`), a list of strings for list fields, and null to remove
+/// the field, which a required one refuses. A type without a schema takes any
+/// string or list of strings. The fragment is validated when it is saved.
+pub fn apply_field(
+    fragment: &mut Fragment,
+    schema: Option<&Schema>,
+    name: &str,
+    value: Value,
+) -> Result<(), ParcError> {
+    if ENVELOPE_KEYS.contains(&name) {
+        return Err(reserved_field(name));
+    }
+    let def =
+        match schema {
+            Some(schema) => Some(schema.fields.iter().find(|f| f.name == name).ok_or_else(
+                || {
+                    ParcError::ValidationError(format!(
+                        "unknown field '{}' for type '{}'",
+                        name, fragment.fragment_type
+                    ))
+                },
+            )?),
+            None => None,
+        };
+    let value = match (value, def.map(|d| &d.field_type)) {
+        (Value::Null, _) if def.is_some_and(|d| d.required) => {
+            return Err(ParcError::ValidationError(format!(
+                "field '{name}' is required"
+            )))
+        }
+        (Value::Null, _) => {
+            fragment.extra_fields.remove(name);
+            return Ok(());
+        }
+        (Value::String(s), Some(FieldType::Date)) => {
+            Value::String(crate::date::resolve_due_date(&s)?)
+        }
+        (Value::Array(items), Some(FieldType::ListOfStrings) | None)
+            if items.iter().all(Value::is_string) =>
+        {
+            Value::Array(items)
+        }
+        (Value::String(s), Some(FieldType::String | FieldType::Enum(_)) | None) => Value::String(s),
+        (_, kind) => {
+            return Err(ParcError::ValidationError(format!(
+                "field '{name}' expects {}",
+                match kind {
+                    Some(FieldType::ListOfStrings) => "a list of strings",
+                    Some(_) => "a string",
+                    None => "a string or a list of strings",
+                }
+            )))
+        }
+    };
+    fragment.extra_fields.insert(name.to_string(), value);
     Ok(())
 }
 
@@ -383,15 +488,78 @@ pub fn apply_promotion(
 /// Soft-delete: move fragment file to trash/.
 pub fn delete_fragment(vault: &Path, id_or_prefix: &str) -> Result<String, ParcError> {
     let full_id = resolve_id(vault, id_or_prefix)?;
-    let src = vault.join("fragments").join(format!("{}.md", full_id));
-    let dst = vault.join("trash").join(format!("{}.md", full_id));
+    let src = secure_fs::real_dir(vault, &["fragments"])?.join(format!("{}.md", full_id));
+    let dst = secure_fs::real_dir(vault, &["trash"])?.join(format!("{}.md", full_id));
     secure_fs::rename_private_file(&src, &dst)?;
     Ok(full_id)
 }
 
-/// List all fragment IDs in the vault.
+/// The fragments in the trash, most recently changed first. Only files named
+/// by a valid ID whose frontmatter names them too (the ID a restore takes),
+/// and never through a symlink; others are skipped.
+pub fn list_trash(vault: &Path) -> Result<Vec<Fragment>, ParcError> {
+    let trash = secure_fs::real_dir(vault, &["trash"])?;
+    if !trash.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut fragments = Vec::new();
+    for entry in std::fs::read_dir(&trash)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|e| e != "md") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if validate_id(stem).is_err() {
+            continue;
+        }
+        if let Ok(bytes) = secure_fs::read_regular(&path) {
+            if let Ok(fragment) = parse_fragment_file(stem, &bytes) {
+                fragments.push(fragment);
+            }
+        }
+    }
+    fragments.sort_by_key(|f| std::cmp::Reverse(f.updated_at));
+    Ok(fragments)
+}
+
+/// A fingerprint of a fragment file's exact bytes. It changes with every save, even two
+/// within the same second (which `updated_at`, kept to whole seconds, cannot tell apart),
+/// so a client can name the version it read and have a stale write refused.
+pub fn revision(vault: &Path, id_or_prefix: &str) -> Result<String, ParcError> {
+    let (_, bytes) = read_fragment_bytes(vault, id_or_prefix)?;
+    Ok(content_revision(&bytes))
+}
+
+/// Revision of the canonical bytes a Writer writes for this fragment. Do not
+/// use for a file read from disk: an external editor can format it differently.
+pub fn serialized_revision(fragment: &Fragment) -> Result<String, ParcError> {
+    Ok(content_revision(serialize_fragment(fragment)?.as_bytes()))
+}
+
+/// The revision of a fragment file's bytes, as [`revision`] reports it.
+pub fn content_revision(bytes: &[u8]) -> String {
+    // FNV-1a: stable across builds and platforms, unlike std's hasher. Not a security boundary.
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{:016x}", hash)
+}
+
+/// The IDs of the fragments in the vault: the `.md` files in `fragments/` named
+/// by a valid ID, sorted. A copy such as `<id>.sync-conflict-….md` is left out,
+/// so it can't make its original's ID ambiguous.
 pub fn list_fragment_ids(vault: &Path) -> Result<Vec<String>, ParcError> {
-    let fragments_dir = vault.join("fragments");
+    let mut ids = list_fragment_file_stems(vault)?;
+    ids.retain(|stem| validate_id(stem).is_ok());
+    Ok(ids)
+}
+
+/// The name (without `.md`) of every `.md` file in `fragments/`, sorted,
+/// including names that aren't fragment IDs. `parc doctor` reports those.
+pub fn list_fragment_file_stems(vault: &Path) -> Result<Vec<String>, ParcError> {
+    let fragments_dir = secure_fs::real_dir(vault, &["fragments"])?;
     if !fragments_dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -400,7 +568,7 @@ pub fn list_fragment_ids(vault: &Path) -> Result<Vec<String>, ParcError> {
     for entry in std::fs::read_dir(&fragments_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "md") {
+        if entry.file_type()?.is_file() && path.extension().is_some_and(|e| e == "md") {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 ids.push(stem.to_string());
             }
@@ -410,9 +578,43 @@ pub fn list_fragment_ids(vault: &Path) -> Result<Vec<String>, ParcError> {
     Ok(ids)
 }
 
-/// Resolve an ID prefix to a full ID.
+/// Every fragment in `fragments/` that can be read, in ID order. Files that
+/// can't be read or parsed are skipped; `parc doctor` reports them.
+pub fn read_all(vault: &Path) -> Result<Vec<Fragment>, ParcError> {
+    let mut fragments = Vec::new();
+    for id in list_fragment_ids(vault)? {
+        let path = secure_fs::real_dir(vault, &["fragments"])?.join(format!("{}.md", id));
+        if let Ok(bytes) = secure_fs::read_regular(&path) {
+            if let Ok(fragment) = parse_fragment_file(&id, &bytes) {
+                fragments.push(fragment);
+            }
+        }
+    }
+    Ok(fragments)
+}
+
+/// Refuses an empty ID prefix, which every ID starts with: in a vault of one
+/// fragment it would name that fragment, and a delete would delete it.
+pub fn check_id_prefix(prefix: &str) -> Result<(), ParcError> {
+    if prefix.trim().is_empty() {
+        return Err(ParcError::ValidationError(
+            "an ID (or the start of one) is needed".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve an ID prefix to a full ID. A full ID whose file exists resolves
+/// without listing the folder.
 pub fn resolve_id(vault: &Path, prefix: &str) -> Result<String, ParcError> {
+    check_id_prefix(prefix)?;
     let upper_prefix = prefix.to_uppercase();
+    if validate_id(&upper_prefix).is_ok() {
+        let path = secure_fs::real_dir(vault, &["fragments"])?.join(format!("{upper_prefix}.md"));
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Ok(upper_prefix);
+        }
+    }
     let ids = list_fragment_ids(vault)?;
     let matches: Vec<&String> = ids
         .iter()
@@ -428,6 +630,13 @@ pub fn resolve_id(vault: &Path, prefix: &str) -> Result<String, ParcError> {
 
 /// Validate a fragment against its schema.
 pub fn validate_fragment(fragment: &Fragment, schema: &Schema) -> Result<(), ParcError> {
+    if let Some(key) = fragment
+        .extra_fields
+        .keys()
+        .find(|key| ENVELOPE_KEYS.contains(&key.as_str()))
+    {
+        return Err(reserved_field(key));
+    }
     for field in &schema.fields {
         let value = fragment.extra_fields.get(&field.name);
 
@@ -456,7 +665,7 @@ pub fn validate_fragment(fragment: &Fragment, schema: &Schema) -> Result<(), Par
                 FieldType::Date => {
                     if let Some(s) = val.as_str() {
                         // Accept YYYY-MM-DD format
-                        if chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_err() {
+                        if crate::date::parse_ymd(s).is_none() {
                             return Err(ParcError::ValidationError(format!(
                                 "invalid date '{}' for field '{}': expected YYYY-MM-DD",
                                 s, field.name
@@ -545,7 +754,7 @@ mod tests {
             Value::String("open\nadmin: true".to_string()),
         );
 
-        let serialized = serialize_fragment(&frag);
+        let serialized = serialize_fragment(&frag).unwrap();
         let parsed = parse_fragment(&serialized).unwrap();
 
         // Values come back intact; injected keys do NOT appear at top level.
@@ -559,9 +768,84 @@ mod tests {
     }
 
     #[test]
+    fn an_extra_field_cannot_overwrite_the_envelope() {
+        let mut frag = make_test_fragment();
+        frag.extra_fields.insert(
+            "id".to_string(),
+            Value::String("01AAAAAAAAAAAAAAAAAAAAAAAA".into()),
+        );
+        assert!(matches!(
+            serialize_fragment(&frag),
+            Err(ParcError::ValidationError(_))
+        ));
+        let schema = crate::schema::parse_schema("name: note\nfields: []\n").unwrap();
+        assert!(validate_fragment(&frag, &schema).is_err());
+    }
+
+    #[test]
+    fn frontmatter_fences_are_whole_lines() {
+        let (fm, body) = split_frontmatter("---\nid: x\n---\n\nBody\n").unwrap();
+        assert_eq!((fm.as_str(), body.as_str()), ("id: x\n", "\nBody\n"));
+        // A value line starting with --- doesn't close the frontmatter.
+        let (fm, body) = split_frontmatter("---\nnote: a\n----\nb: c\n---\nBody").unwrap();
+        assert_eq!(
+            (fm.as_str(), body.as_str()),
+            ("note: a\n----\nb: c\n", "Body")
+        );
+        assert!(split_frontmatter("----\nid: x\n---\n").is_err());
+        assert!(split_frontmatter("---x\nid: x\n---\n").is_err());
+        // Empty frontmatter splits (parsing then reports the missing id).
+        assert_eq!(
+            split_frontmatter("---\n---\nBody").unwrap(),
+            (String::new(), "Body".into())
+        );
+        assert_eq!(
+            split_frontmatter("\u{feff}---\n---\n").unwrap(),
+            (String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_crlf_file_round_trips_without_gaining_lines() {
+        let frag = make_test_fragment();
+        let crlf = serialize_fragment(&frag).unwrap().replace('\n', "\r\n");
+        let once = serialize_fragment(&parse_fragment(&crlf).unwrap()).unwrap();
+        let twice = serialize_fragment(&parse_fragment(&once).unwrap()).unwrap();
+        assert_eq!(once, twice);
+        assert_eq!(
+            parse_fragment(&once).unwrap().body.trim_start(),
+            frag.body.trim_start().replace('\n', "\r\n")
+        );
+    }
+
+    #[test]
+    fn a_sync_conflict_copy_does_not_make_its_id_ambiguous() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let vault = tmp.path().join(".parc");
+        crate::vault::init_vault(&vault).unwrap();
+        let frag = make_test_fragment();
+        create_fragment(&vault, &frag).unwrap();
+        let fragments = vault.join("fragments");
+        std::fs::copy(
+            fragments.join(format!("{}.md", frag.id)),
+            fragments.join(format!("{}.sync-conflict-20261128-1.md", frag.id)),
+        )
+        .unwrap();
+
+        assert_eq!(list_fragment_ids(&vault).unwrap(), vec![frag.id.clone()]);
+        assert_eq!(list_fragment_file_stems(&vault).unwrap().len(), 2);
+        assert_eq!(resolve_id(&vault, &frag.id).unwrap(), frag.id);
+        assert_eq!(resolve_id(&vault, &frag.id[..10]).unwrap(), frag.id);
+        assert_eq!(
+            resolve_id(&vault, &frag.id.to_lowercase()).unwrap(),
+            frag.id
+        );
+    }
+
+    #[test]
     fn test_round_trip() {
         let fragment = make_test_fragment();
-        let serialized = serialize_fragment(&fragment);
+        let serialized = serialize_fragment(&fragment).unwrap();
         let parsed = parse_fragment(&serialized).unwrap();
 
         assert_eq!(parsed.id, fragment.id);

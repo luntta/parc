@@ -11,7 +11,7 @@ The `parc` command is the primary way to interact with a vault. It speaks JSON w
 | Group | Commands |
 |-------|----------|
 | [Fragments]({{ '/cli/fragments/' | url }}) | `+` / `capture`, `new`, `promote`, `list`, `show`, `edit`, `set`, `delete` |
-| [Search]({{ '/cli/search/' | url }}) | `search` |
+| [Search]({{ '/cli/search/' | url }}) | `search`, `recall` |
 | [Resurfacing]({{ '/cli/resurfacing/' | url }}) | `today`, `due`, `stale`, `random`, `review` |
 | [Links]({{ '/cli/links/' | url }}) | `link`, `unlink`, `backlinks` |
 | [Attachments]({{ '/cli/attachments/' | url }}) | `attach`, `detach`, `attachments` |
@@ -20,11 +20,12 @@ The `parc` command is the primary way to interact with a vault. It speaks JSON w
 | [Export & import]({{ '/cli/export-import/' | url }}) | `export`, `import` |
 | [Vault management]({{ '/cli/vault/' | url }}) | `init`, `vault` |
 | [Maintenance]({{ '/cli/maintenance/' | url }}) | `reindex`, `doctor`, `git-hooks`, `types`, `schema`, `version`, `update`, `completions` |
-| [Terminal UI]({{ '/cli/tui/' | url }}) | `tui` (also: bare `parc` in a TTY) |
+| [Terminal UI]({{ '/cli/tui/' | url }}) | `tui` |
 
 A few commands are also dispatched through this CLI but live in their own pages:
 
 - [`parc server`]({{ '/json-rpc/' | url }}) — JSON-RPC 2.0 server
+- [`parc mcp`]({{ '/mcp/' | url }}) — Model Context Protocol server for AI agents
 - [`parc plugin`]({{ '/plugins/' | url }}) — WASM plugin management
 
 ## Type aliases
@@ -54,8 +55,6 @@ You can change or extend the alias map in `<vault>/config.yml#aliases`.
 | `--vault <path>` | Use a specific vault. Also via the `PARC_VAULT` env var. |
 | `-g`, `--global` | Use the global `~/.parc/` vault, ignoring local discovery and `PARC_VAULT`. |
 | `--json` | Machine-readable JSON output. Use this when scripting. |
-| `--no-color` | Suppress ANSI colour. Implied when stdout is not a TTY. |
-| `--quiet` | Suppress non-error output. |
 | `-h`, `--help` | Per-command help. |
 | `-V`, `--version` | Print version and exit. |
 
@@ -70,7 +69,7 @@ You can change or extend the alias map in `<vault>/config.yml#aliases`.
 | `4` | Fragment not found / ambiguous prefix |
 | `5` | Validation error (schema or DSL) |
 
-`--json` output always includes a top-level `"ok": true|false` field so you can branch on it without checking exit codes.
+With `--json`, a command that fails prints nothing on stdout: its error goes to stderr and the exit code says what kind it was. `parc doctor` exits 1 when it finds problems.
 
 ## Where output goes
 

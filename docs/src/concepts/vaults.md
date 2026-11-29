@@ -47,13 +47,13 @@ This means a project-local vault automatically shadows your global one whenever 
 
 ## What's tracked in git
 
-Local vaults are designed to live alongside source code in a git repository. parc's vault layout assumes the following are git-ignored:
+Local vaults can live alongside source code in a Git repository. Keep machine-local state out of commits:
 
-- `index.db` — derivable from `fragments/`, rebuilds with `parc reindex`
+- `index.db`, `index.db-wal`, `index.db-shm` — the derived SQLite index and its runtime files
 - `trash/` — local soft-delete state
-- `server.sock` — Unix socket for the long-running JSON-RPC server
+- `server.sock` and `server.sock.lock` — the Unix socket and its ownership lock
 
-`parc init` writes a `.gitignore` inside the vault that excludes these by default.
+`parc init` writes vault-local ignore rules for the index files and default socket lock. Older vaults gain them on their first writable index open. If you want the trash to stay local too, add `/trash/` to the vault’s `.gitignore`.
 
 ## Switching vaults
 

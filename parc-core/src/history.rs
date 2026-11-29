@@ -10,7 +10,7 @@ use crate::secure_fs;
 /// Snapshot timestamps must round-trip through chrono RFC3339 parsing,
 /// matching the format `save_snapshot` writes. Anything else (notably `..`
 /// segments or path separators) is rejected to prevent path traversal in
-/// `read_version` / `restore_version` / `diff_versions`.
+/// `read_version` / [`crate::ops::Writer::restore_version`] / `diff_versions`.
 pub fn validate_snapshot_timestamp(ts: &str) -> Result<(), ParcError> {
     if ts.contains('/') || ts.contains('\\') || ts.contains('\0') || ts.contains("..") {
         return Err(ParcError::ValidationError(format!(
@@ -33,19 +33,21 @@ pub struct VersionEntry {
 /// Save a snapshot of the current fragment file before it is overwritten.
 /// If the fragment file doesn't exist (new fragment), this is a no-op.
 pub fn save_snapshot(vault: &Path, fragment_id: &str) -> Result<(), ParcError> {
-    let fragment_path = vault.join("fragments").join(format!("{}.md", fragment_id));
+    fragment::validate_id(fragment_id)?;
+    let fragment_path =
+        secure_fs::real_dir(vault, &["fragments"])?.join(format!("{}.md", fragment_id));
 
     if !fragment_path.exists() {
         return Ok(());
     }
 
-    let content = std::fs::read_to_string(&fragment_path)?;
+    let content = secure_fs::read_regular_text(&fragment_path)?;
 
     // Use current time as the snapshot timestamp (when the snapshot was taken).
     // Micros precision to avoid collisions in fast operations.
     let timestamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
-    let history_dir = vault.join("history").join(fragment_id);
+    let history_dir = secure_fs::real_dir(vault, &["history", fragment_id])?;
     secure_fs::create_private_dir_all(&history_dir)?;
 
     let snapshot_path = history_dir.join(format!("{}.md", timestamp));
@@ -60,7 +62,8 @@ pub fn save_snapshot(vault: &Path, fragment_id: &str) -> Result<(), ParcError> {
 
 /// List all version snapshots for a fragment, sorted newest-first.
 pub fn list_versions(vault: &Path, fragment_id: &str) -> Result<Vec<VersionEntry>, ParcError> {
-    let history_dir = vault.join("history").join(fragment_id);
+    fragment::validate_id(fragment_id)?;
+    let history_dir = secure_fs::real_dir(vault, &["history", fragment_id])?;
 
     if !history_dir.is_dir() {
         return Ok(Vec::new());
@@ -70,7 +73,7 @@ pub fn list_versions(vault: &Path, fragment_id: &str) -> Result<Vec<VersionEntry
     for entry in std::fs::read_dir(&history_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "md") {
+        if entry.file_type()?.is_file() && path.extension().is_some_and(|e| e == "md") {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 let metadata = entry.metadata()?;
                 versions.push(VersionEntry {
@@ -96,50 +99,18 @@ pub fn read_version(
 ) -> Result<Fragment, ParcError> {
     fragment::validate_id(fragment_id)?;
     validate_snapshot_timestamp(timestamp)?;
-    let snapshot_path = vault
-        .join("history")
-        .join(fragment_id)
-        .join(format!("{}.md", timestamp));
+    let snapshot_path =
+        secure_fs::real_dir(vault, &["history", fragment_id])?.join(format!("{}.md", timestamp));
 
     if !snapshot_path.exists() {
         return Err(ParcError::ValidationError(format!(
             "version '{}' not found for fragment '{}'",
-            timestamp,
-            &fragment_id[..8.min(fragment_id.len())]
+            timestamp, fragment_id
         )));
     }
 
-    let content = std::fs::read_to_string(&snapshot_path)?;
+    let content = secure_fs::read_regular_text(&snapshot_path)?;
     fragment::parse_fragment(&content)
-}
-
-/// Restore a previous version. This creates a new snapshot of the current
-/// version first, then overwrites the fragment with the old version
-/// (updating its `updated_at` to now).
-pub fn restore_version(
-    vault: &Path,
-    fragment_id: &str,
-    timestamp: &str,
-) -> Result<Fragment, ParcError> {
-    fragment::validate_id(fragment_id)?;
-    validate_snapshot_timestamp(timestamp)?;
-
-    // Read and validate the old version before touching the current file.
-    let mut old = read_version(vault, fragment_id, timestamp)?;
-    old.updated_at = Utc::now();
-    fragment::validate_fragment_in_vault(vault, &old)?;
-
-    // Save current version as a snapshot first
-    save_snapshot(vault, fragment_id)?;
-
-    // Write it as the current version (this will also save a snapshot,
-    // but write_fragment checks config — we already saved above manually,
-    // so just write directly to avoid double-snapshot)
-    let content = fragment::serialize_fragment(&old);
-    let path = vault.join("fragments").join(format!("{}.md", fragment_id));
-    secure_fs::write_private(&path, content)?;
-
-    Ok(old)
 }
 
 /// Generate a unified diff between the current fragment and a historical version.
@@ -152,8 +123,8 @@ pub fn diff_versions(
     let full_id = fragment::resolve_id(vault, fragment_id)?;
 
     // Read current version
-    let current_path = vault.join("fragments").join(format!("{}.md", full_id));
-    let current_content = std::fs::read_to_string(&current_path)?;
+    let current_path = secure_fs::real_dir(vault, &["fragments"])?.join(format!("{}.md", full_id));
+    let current_content = secure_fs::read_regular_text(&current_path)?;
 
     // Determine which historical version to diff against
     let ts = match timestamp {
@@ -170,10 +141,8 @@ pub fn diff_versions(
     };
     validate_snapshot_timestamp(&ts)?;
 
-    let snapshot_path = vault
-        .join("history")
-        .join(&full_id)
-        .join(format!("{}.md", ts));
+    let snapshot_path =
+        secure_fs::real_dir(vault, &["history", &full_id])?.join(format!("{}.md", ts));
 
     if !snapshot_path.exists() {
         return Err(ParcError::ValidationError(format!(
@@ -182,13 +151,17 @@ pub fn diff_versions(
         )));
     }
 
-    let old_content = std::fs::read_to_string(&snapshot_path)?;
+    let old_content = secure_fs::read_regular_text(&snapshot_path)?;
 
     let diff = TextDiff::from_lines(&old_content, &current_content);
     let mut output = String::new();
+    let prefix = crate::display::short_id(
+        &full_id,
+        crate::config::load_config(vault)?.id_display_length,
+    );
 
-    output.push_str(&format!("--- {} ({})\n", &full_id[..8], ts));
-    output.push_str(&format!("+++ {} (current)\n", &full_id[..8]));
+    output.push_str(&format!("--- {} ({})\n", prefix, ts));
+    output.push_str(&format!("+++ {} (current)\n", prefix));
 
     for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
         output.push_str(&format!("{}", hunk.header()));
@@ -265,7 +238,8 @@ mod tests {
         crate::vault::init_vault(&vault).unwrap();
 
         // Snapshot of non-existent fragment should be no-op
-        assert!(save_snapshot(&vault, "NONEXISTENT").is_ok());
+        assert!(save_snapshot(&vault, &ulid::Ulid::new().to_string()).is_ok());
+        assert!(save_snapshot(&vault, "NONEXISTENT").is_err());
     }
 
     #[test]
@@ -334,16 +308,24 @@ mod tests {
         v2.updated_at = DateTime::parse_from_rfc3339("2026-02-21T11:00:00.000Z")
             .unwrap()
             .with_timezone(&Utc);
-        let content = serialize_fragment(&v2);
+        let content = serialize_fragment(&v2).unwrap();
         std::fs::write(
             vault.join("fragments").join(format!("{}.md", frag.id)),
             content,
         )
         .unwrap();
 
-        // Restore v1
-        let restored = restore_version(&vault, &frag.id, &v1_ts).unwrap();
+        // Restore v1, through the Writer as every save goes
+        let mut writer = crate::ops::Writer::new(
+            &vault,
+            crate::hook::ScriptRunner::new(crate::hook::HookStderr::Capture),
+        );
+        let restored = writer.restore_version(&frag.id, &v1_ts).unwrap();
         assert_eq!(restored.title, "V1");
+        // The index follows: search finds the restored title.
+        let conn = crate::index::open_index(&vault).unwrap();
+        let q = crate::search::parse_query("V1").unwrap();
+        assert_eq!(crate::search::search(&conn, &q).unwrap().len(), 1);
 
         // Current file should now be v1 content (with updated timestamp)
         let current = fragment::read_fragment(&vault, &frag.id).unwrap();
@@ -374,7 +356,7 @@ mod tests {
         v2.updated_at = DateTime::parse_from_rfc3339("2026-02-21T11:00:00.000Z")
             .unwrap()
             .with_timezone(&Utc);
-        let content = serialize_fragment(&v2);
+        let content = serialize_fragment(&v2).unwrap();
         std::fs::write(
             vault.join("fragments").join(format!("{}.md", frag.id)),
             content,
