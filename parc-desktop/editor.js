@@ -1,6 +1,8 @@
 import { EditorState, Compartment, StateEffect, Annotation, Transaction } from '@codemirror/state';
 import { EditorView, Decoration, ViewPlugin, WidgetType, keymap, placeholder } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
+import { search, openSearchPanel, closeSearchPanel } from '@codemirror/search';
+import { documentFindPanel } from './document-find.js';
 import { autocompletion, acceptCompletion } from '@codemirror/autocomplete';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
@@ -353,12 +355,14 @@ export function markdownEditor(parent, onChange, links = NO_LINKS) {
   const lock = new Compartment();
   const live = liveView(() => links);
   const extensions = [EditorView.cspNonce.of(STYLE_NONCE), history(), markdown({ base: markdownLanguage }), live, syntaxHighlighting(style), EditorView.lineWrapping, linkCompletion(links),
-    keymap.of([...defaultKeymap, ...historyKeymap]), placeholder('Write in Markdown, or dictate a thought…'),
+    search({ top: true, literal: true, createPanel: documentFindPanel }),
+    keymap.of([{ key: 'Escape', run: closeSearchPanel }, ...defaultKeymap, ...historyKeymap]), placeholder('Write in Markdown, or dictate a thought…'),
     EditorView.contentAttributes.of({ 'aria-label': 'Fragment body, Markdown', spellcheck: 'true' }), lock.of(EditorView.editable.of(true)),
     EditorView.updateListener.of(u => { if (u.docChanged && !u.transactions.some(t => t.annotation(syncing))) onChange(); })];
   const view = new EditorView({ state: EditorState.create({ extensions }), parent });
   return {
     text: () => view.state.doc.toString(), focus: () => view.focus(),
+    find: () => openSearchPanel(view),
     load(doc) { view.setState(EditorState.create({ doc, extensions })); }, // reset undo history across fragments
     // The same fragment, as just saved: keep the caret, selection, scroll and Undo, changing only what differs.
     sync(doc) {
@@ -398,7 +402,7 @@ export function markdownEditor(parent, onChange, links = NO_LINKS) {
       view.focus();
       return true;
     },
-    lock(value) { view.dispatch({ effects: lock.reconfigure(EditorView.editable.of(!value)) }); },
+    lock(value) { view.dispatch({ effects: lock.reconfigure([EditorView.editable.of(!value), EditorState.readOnly.of(value)]) }); },
     destroy() { view.destroy(); },
     refresh() { view.dispatch({ effects: refresh.of(null) }); },
     // Select a grep match ({ line, column, pattern }, as fragment.grep reports it) and bring it into view.

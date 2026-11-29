@@ -639,6 +639,17 @@ body:is([data-phase="recording"], [data-phase="transcribing"], [data-phase="star
 .cm-editor.cm-focused { outline: none; }
 .cm-editor .cm-scroller { font-family: var(--aihio-font-family-body); line-height: 1.7; overflow: visible; }
 .cm-editor .cm-content { min-height: 45vh; padding: 0 0 4rem; caret-color: var(--aihio-color-page-fg); }
+.draft .cm-panels { background: var(--panel); color: var(--aihio-color-page-fg); border-color: var(--rule); }
+.doc-find { display: grid; gap: .375rem; padding: .5rem; font: var(--aihio-font-size-body-sm)/1.4 var(--aihio-font-family-body); }
+.doc-find > div { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+.doc-find input, .doc-find button { height: 1.875rem; color: inherit; font: inherit; border-radius: var(--aihio-radius-interactive-compact); }
+.doc-find input { flex: 1 1 9rem; min-width: 0; padding-inline: .5rem; border: 1px solid var(--aihio-color-field-border); background: var(--aihio-color-page-bg); }
+.doc-find button { padding-inline: .5rem; border: 1px solid var(--rule); background: transparent; }
+.doc-find button:hover:not(:disabled) { background: var(--hover); }
+.doc-find button:disabled { color: var(--muted); opacity: .65; }
+.find-count { color: var(--muted); font-size: var(--aihio-font-size-badge); }
+.draft .cm-searchMatch { color: inherit; background: var(--ink-mark); }
+.draft .cm-searchMatch.cm-searchMatch-selected { outline: 1px solid currentColor; }
 .doc[data-saved] .cm-editor .cm-content { min-height: 10rem; } /* room to click into, without pushing its Graph out of view */
 .cm-editor .cm-line { padding: 0; }
 .cm-editor .cm-cursor { border-left: 2px solid var(--aihio-color-page-fg); }

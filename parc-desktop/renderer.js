@@ -2373,12 +2373,19 @@ async function openVaultSettings() {
 $('vaultSettingsLink').addEventListener('click', () => { $('settings').close(); openVaultSettings(); });
 
 // ── Go to… (Ctrl+K) ──
+function findInDocument() {
+  const d = cur();
+  if (!d || blocking()) return;
+  if (d.sourceViewer?.isActive()) d.ui.railNotes.click();
+  d.editor.find();
+}
 function commands() {
   const out = [], add = (label, run, extra = {}) => out.push({ label, run, ...extra });
   const startAs = defaultType(scope), d = cur();
   add('New capture', () => newCapture(), { icon: 'plus', keys: `${mod} N`, keywords: `${startAs} create` });
   for (const s of enabledTypes(scope)) if (s.name !== startAs) add(`New ${s.name}`, () => newCapture(s.name), { glyph: typeIcon(s.name), keywords: 'create capture' });
   add('Search', () => action(() => openView('search')), { icon: 'search', keys: `${mod} F` });
+  if (d) add('Find and replace in document', findInDocument, { icon: 'search', keys: isMac ? '⌘ ⌥ F' : 'Ctrl H', keywords: 'search current fragment body' });
   add('Search inside fragments', () => goTo.open('/'), { icon: 'search', keys: `${mod} Shift F`, keywords: 'grep text find lines body content' });
   add('Graph of the vault', () => action(() => openView('graph')), { icon: 'graph', keys: 'G', keywords: 'links' });
   add('Pulse', () => action(() => openView('pulse')), { icon: 'pulse', keys: 'P', keywords: 'stats counts home' });
@@ -2581,6 +2588,11 @@ document.addEventListener('keydown', e => {
   if (goTo.isOpen || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
   if (e.key === 'Escape' && phase === 'recording') return voice.stop(true);
   const ctrl = (e.metaKey || e.ctrlKey) && !e.altKey, k = e.key.toLowerCase();
+  if (cur() && !e.shiftKey && !e.isComposing &&
+      ((!isMac && e.ctrlKey && !e.metaKey && !e.altKey && k === 'h') ||
+       (isMac && e.metaKey && !e.ctrlKey && e.altKey && e.code === 'KeyF'))) {
+    e.preventDefault(); findInDocument(); return;
+  }
   // Tabs and groups, as in a code editor: Ctrl+Tab and Ctrl+PgUp/PgDn step through the group's tabs, Ctrl+Alt+←/→
   // moves the tab to the next group (opening one), Ctrl+1–4 goes to a group, Alt+1–9 to a tab (9: the last).
   if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {

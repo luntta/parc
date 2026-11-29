@@ -59,6 +59,7 @@ The compose button beside the vault switcher starts a new capture. Below it, the
 | Ctrl+Shift+F | Search inside fragments (Go to… with `/`) |
 | Ctrl+N or + | New capture |
 | Ctrl+F or / | Search |
+| Ctrl+H (⌘⌥F on macOS) | Find and replace in the active fragment body |
 | Ctrl+S or Ctrl+Enter | Save |
 | Ctrl+\\ | Hide or show the sidebar |
 | Ctrl+W | Close the tab |

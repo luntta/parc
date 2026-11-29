@@ -681,6 +681,36 @@ async function check() {
   await tabsAre([['~Pulse', 'Settle the invoice'], ['Old observation', 'Call the ferry office']]);
   assert.equal(await js('document.querySelector(".pane[data-active]") === document.querySelectorAll(".pane")[0]'), true);
   assert.equal(await js('document.querySelectorAll(".pane")[1].querySelector(".scroll:not([hidden]) .cm-content").textContent.includes("Unsent in a split.")'), true);
+  section('Find and replace in one split editor');
+  await js('document.querySelector("[data-view=capture]").click()');
+  await until('!!document.querySelector("[data-current] .cm-content")');
+  const activeBody = 'document.querySelector("[data-current] .cm-content")';
+  const otherBody = 'document.querySelectorAll(".pane")[1].querySelector(".scroll:not([hidden]) .cm-content")';
+  const otherBefore = await js(`${otherBody}.textContent`);
+  await js(`${activeBody}.focus()`); await win.webContents.insertText('moss moss moss');
+  press(process.platform === 'darwin' ? 'F' : 'H', process.platform === 'darwin' ? ['meta','alt'] : ['control']);
+  const fp = 'document.querySelector("[data-current] .doc-find")';
+  const currentMark = '[...document.querySelectorAll("[data-current] .cm-searchMatch")].findIndex(m => m.classList.contains("cm-searchMatch-selected"))';
+  await until(`${fp}?.querySelector('[main-field]') === document.activeElement`);
+  const term = (label, value) => js(`{ const f = ${fp}.querySelector('input[aria-label="${label}"]'); f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event('input')); }`);
+  const panelButton = name => js(`[...${fp}.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(name)}).click()`);
+  await term('Find in document', 'absent'); await until(`${fp}.textContent.includes("No matches")`);
+  await term('Find in document', 'moss'); await until(`${fp}.textContent.includes("3 matches")`);
+  await panelButton('Next'); await until(`${currentMark} === 0`);
+  await panelButton('Next'); await until(`${currentMark} === 1`);
+  await panelButton('Previous'); await until(`${currentMark} === 0`);
+  await term('Replace with', 'fern'); await panelButton('Replace');
+  await until(`${activeBody}.textContent.includes('fern moss moss')`);
+  await panelButton('Replace all'); await until(`${activeBody}.textContent.includes('fern fern fern')`);
+  await js(`${fp}.querySelector('input').focus()`); press('Escape');
+  await until(`!${fp} && document.activeElement === ${activeBody}`);
+  press('Z', ['control']); await until(`${activeBody}.textContent.includes('fern moss moss')`);
+  assert.equal(await js(`${otherBody}.textContent`), otherBefore);
+  answers.push(1); // Discard the unsaved test draft.
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key:"w", ctrlKey:true, bubbles:true }))');
+  await until(`!${activeBody} || !${activeBody}.textContent.includes('fern moss moss')`);
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key:"f", ctrlKey:true, bubbles:true }))');
+  await until('!!document.querySelector("[data-current] .search-form:not([hidden])")');
   section('Agent with ChatGPT');
   // The Agent: signed out, it says what signing in means; Continue with ChatGPT goes through the browser and back.
   // A question shows the search the agent made and an answer whose citation reads as a title and opens the fragment.

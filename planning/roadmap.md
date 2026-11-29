@@ -89,7 +89,7 @@ Core Agent view (Sign in with ChatGPT, GitHub Copilot provider, read-only MCP va
 
 **Active milestone (2026-11-29).** Start with the small Quick Capture window: speak or type, see older context in the selected vault, then explicitly save. Reuse local stop-to-transcribe dictation; the [live transcription experiment](live-dictation.md) is separate and is not a prerequisite. No TUI work.
 
-Quick Capture now supports local dictation, a two-result Related strip, tag and link helpers, and schema-aware metadata (items 1–3). Next: in-document Find & Replace (item 4). In the project vault, `parc list todo --tag step-3` shows current status. Commit each tested todo separately with its full Parc ID.
+Quick Capture now supports local dictation, a two-result Related strip, tag and link helpers, and schema-aware metadata (items 1–3). In-document Find & Replace is also implemented (item 4); next are external links, tag completion and creating missing wiki-link targets in the editor (item 5). In the project vault, `parc list todo --tag step-3` shows current status. Commit each tested todo separately with its full Parc ID.
 
 | Order | Deliverable and check | Parc todo |
 | --- | --- | --- |
