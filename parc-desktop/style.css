@@ -665,6 +665,9 @@ body:is([data-phase="recording"], [data-phase="transcribing"], [data-phase="star
 .md-em { font-style: italic; }
 .md-strike { text-decoration: line-through; text-decoration-color: var(--muted); }
 .md-link { text-decoration: underline; text-decoration-color: color-mix(in oklch, currentColor 35%, transparent); text-underline-offset: .2em; }
+.md-external { color: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: .2em; }
+.md-external[data-editing] { cursor: text; }
+.md-external:hover, .md-external:focus-visible { color: var(--aihio-color-accent, currentColor); }
 .md-code { font-family: var(--aihio-font-family-code); font-size: .875em; background: var(--aihio-color-surface-bg); border-radius: 4px; padding: .1em .3em; }
 .md-quote { border-inline-start: 2px solid var(--rule); padding-inline-start: 1rem !important; color: var(--muted); }
 .md-code-line { font-family: var(--aihio-font-family-code); font-size: .875em; line-height: 1.65; background: var(--aihio-color-surface-bg); padding-inline: 1rem !important; }

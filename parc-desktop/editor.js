@@ -3,12 +3,12 @@ import { EditorView, Decoration, ViewPlugin, WidgetType, keymap, placeholder } f
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
 import { search, openSearchPanel, closeSearchPanel } from '@codemirror/search';
 import { documentFindPanel } from './document-find.js';
-import { autocompletion, acceptCompletion } from '@codemirror/autocomplete';
+import { linkCompletion } from './editor-links.js';
+import { externalRange, externalEvents } from './editor-external.mjs';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { icon, typeIcon } from './icons.js';
-import { rank } from './rank.mjs';
 export { rank, fold } from './rank.mjs';
 import { textChange } from './text-change.mjs';
 
@@ -145,45 +145,6 @@ const DOC_QUOTE = /^\s*>\s*(?:([^\s/\\]+?\.[A-Za-z0-9]{1,8})\s+)?(?:(p\.\s*\d+)|
 const ATTACH = /!\[\[attach:([^\]\n|]+?)(?:\|([^\]\n]*))?\]\]/g;
 const TAG = /(^|[\s(])(#[\p{L}\p{N}][\p{L}\p{N}_/-]*)/gu;
 
-// ── [[ link completion ──
-function linkCompletion(links) {
-  const source = context => {
-    const m = context.matchBefore(/\[\[[^[\]\n|]*$/);
-    if (!m) return null;
-    for (let n = syntaxTree(context.state).resolveInner(m.from, 1); n; n = n.parent) if (CODE.has(n.name)) return null;
-    const query = m.text.slice(2), hits = rank(links.pool(), query);
-    if (!hits.length) return null;
-    return {
-      from: m.from + 2, filter: false,
-      getMatch: c => c.match,
-      options: hits.map(({ r, match }) => ({
-        label: r.title || 'Untitled', fragment: r, match,
-        section: query.trim() ? undefined : 'Recent',
-        apply(view, _c, _from, to) {
-          const end = view.state.sliceDoc(to, to + 2) === ']]' ? to + 2 : to, insert = `[[${links.shortId(r)}]]`;
-          view.dispatch({ changes: { from: m.from, to: end, insert }, selection: { anchor: m.from + insert.length }, userEvent: 'input.complete' });
-        }
-      }))
-    };
-  };
-  return [
-    autocompletion({
-      override: [source], activateOnTypingDelay: 0, icons: false, maxRenderedOptions: 30,
-      tooltipClass: () => 'cm-linkmenu', optionClass: () => 'cm-linkoption',
-      addToOptions: [
-        { position: 10, render: c => { const g = typeIcon(c.fragment.type, 'icon cm-linkglyph'); return g; } },
-        { position: 90, render: c => {
-          const meta = document.createElement('span'), d = links.describe(c.fragment);
-          meta.className = 'cm-linkmeta';
-          for (const part of d) { const s = document.createElement('span'); s.textContent = part; meta.append(s); }
-          return meta;
-        } }
-      ]
-    }),
-    keymap.of([{ key: 'Tab', run: acceptCompletion }])
-  ];
-}
-
 function liveMarks(view, links) {
   const ranges = [], { doc, selection } = view.state, tree = syntaxTree(view.state);
   const activeLines = new Set();
@@ -192,6 +153,12 @@ function liveMarks(view, links) {
   for (const { from, to } of view.visibleRanges) {
     tree.iterate({ from, to, enter(node) {
       const line = doc.lineAt(node.from), parent = node.node.parent?.name;
+      if (links.external && (node.name === 'URL' || node.name === 'Link')) {
+        const link = externalRange(node.node, doc);
+        if (link) ranges.push(Decoration.mark({ tagName: 'a', class: 'md-external', attributes: {
+          role: 'link', tabindex: '0', 'data-parc-url': link.url, title: link.url, ...(active(line.number) ? { 'data-editing': '' } : {})
+        } }).range(link.from, link.to));
+      }
       if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
         const first = doc.lineAt(node.from).number, last = doc.lineAt(node.to).number;
         for (let n = Math.max(first, doc.lineAt(from).number); n <= Math.min(last, doc.lineAt(to).number); n++) {
@@ -354,7 +321,8 @@ const syncing = Annotation.define();
 export function markdownEditor(parent, onChange, links = NO_LINKS) {
   const lock = new Compartment();
   const live = liveView(() => links);
-  const extensions = [EditorView.cspNonce.of(STYLE_NONCE), history(), markdown({ base: markdownLanguage }), live, syntaxHighlighting(style), EditorView.lineWrapping, linkCompletion(links),
+  const extensions = [EditorView.cspNonce.of(STYLE_NONCE), history(), markdown({ base: markdownLanguage }), live, syntaxHighlighting(style), EditorView.lineWrapping, linkCompletion(links, CODE),
+    ...(links.external ? [EditorView.domEventHandlers(externalEvents(links))] : []),
     search({ top: true, literal: true, createPanel: documentFindPanel }),
     keymap.of([{ key: 'Escape', run: closeSearchPanel }, ...defaultKeymap, ...historyKeymap]), placeholder('Write in Markdown, or dictate a thought…'),
     EditorView.contentAttributes.of({ 'aria-label': 'Fragment body, Markdown', spellcheck: 'true' }), lock.of(EditorView.editable.of(true)),

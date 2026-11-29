@@ -494,6 +494,15 @@ const linkable = d => { const v = linkVault(d); return v ? rowsIn(v) : rows; };
 const shortId = (id, pool) => { let n = 8; while (n < id.length && pool.some(r => r.id !== id && r.id.startsWith(id.slice(0, n)))) n++; return id.slice(0, n); };
 function linksFor(d) {
   const links = {
+    vault: () => linkVault(d), vaultName: name, report: status,
+    tags: () => [...new Set(rowsIn(linkVault(d)).flatMap(r => r.tags || []))].sort(),
+    external: url => api.openExternal(url).catch(status),
+    async create(vault, title, stillValid) {
+      if (!await api.confirmLinkTarget(vault, title) || !stillValid()) return null;
+      const note = await api.save(vault, { type: defaultType(vault), title, body: '', tags: [], fields: {} });
+      refreshRows(vault, [note.id]).catch(status);
+      return note;
+    },
     find(prefix) { const hits = linkable(d).filter(r => r.id.startsWith(prefix)); return hits.length === 1 ? hits[0] : null; },
     resolve(prefix) { const r = links.find(prefix); return r ? { title: r.title, type: r.type } : null; },
     open(prefix, e, extra) { const r = links.find(prefix); if (r) openRow(r, { ...clickHow(e), ...(extra || {}) }); },

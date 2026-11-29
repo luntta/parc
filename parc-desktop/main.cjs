@@ -343,6 +343,15 @@ else app.whenReady().then(() => {
     return { closed: true, vaults: vaults() };
   });
   // Leaving unsaved work: 'save', 'discard' or 'cancel'. Save is offered only when the draft can be saved.
+  handle('confirm-link-target', async function (p, title) {
+    store(p); // only a registered vault can be named
+    if (typeof title !== 'string' || !title.trim() || title.length > 200) throw new Error('Invalid fragment title.');
+    const { response } = await dialog.showMessageBox(this, {
+      message: `Create “${title}” in ${label(p)}?`, detail: 'This creates a fragment now. The link stays in your draft until you save it.',
+      buttons: ['Cancel', 'Create fragment'], defaultId: 0, cancelId: 0
+    });
+    return response === 1;
+  });
   handle('discard', async function ({ title = '', canSave = false } = {}) {
     const name = String(title).trim().slice(0, 80);
     const buttons = canSave ? ['Cancel', 'Don’t save', 'Save'] : ['Keep editing', 'Discard'];

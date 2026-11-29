@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('parc', {
   linkFragments: invoke('link-fragments'),
   inboxAttachments: invoke('inbox-attachments'), inboxSweep: invoke('inbox-sweep'), inboxPath: invoke('inbox-path'), openInboxFolder: invoke('open-inbox-folder'),
   readingPositions: invoke('reading-positions'), setReadingPosition: invoke('set-reading-position'),
-  openExternal: invoke('open-external'),
+  openExternal: invoke('open-external'), confirmLinkTarget: invoke('confirm-link-target'),
   archive: invoke('archive'), remove: invoke('delete'), removeQuiet: invoke('delete-quiet'), untrash: invoke('untrash'), trashList: invoke('trash-list'), trashPurge: invoke('trash-purge'),
   doctor: invoke('doctor'), reindex: invoke('reindex'),
   history: invoke('history'), version: invoke('version'), restoreVersion: invoke('restore-version'),

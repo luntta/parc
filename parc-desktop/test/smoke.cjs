@@ -52,7 +52,9 @@ const { fakeGitHub, fakeSdk } = require('./fake-copilot.cjs');
 const copilotSdk = fakeSdk(), sdkPath = require.resolve('@microsoft/copilot-sdk');
 require.cache[sdkPath] = { id: sdkPath, filename: sdkPath, loaded: true, exports: copilotSdk.module };
 const githubPages = [];
-require('electron').shell.openExternal = url => url.includes('/login/device') ? (githubPages.push(url), Promise.resolve()) : browser(url);
+const openedLinks = [];
+require('electron').shell.openExternal = url => url === 'https://example.test/guide' ? (openedLinks.push(url), Promise.resolve())
+  : url.includes('/login/device') ? (githubPages.push(url), Promise.resolve()) : browser(url);
 // Copies land here, not on the desktop's clipboard.
 let copied = '';
 require('electron').clipboard.writeText = text => { copied = text; };
@@ -705,6 +707,36 @@ async function check() {
   await js(`${fp}.querySelector('input').focus()`); press('Escape');
   await until(`!${fp} && document.activeElement === ${activeBody}`);
   press('Z', ['control']); await until(`${activeBody}.textContent.includes('fern moss moss')`);
+  assert.equal(await js(`${otherBody}.textContent`), otherBefore);
+  section('Editor links, tags and explicit target creation');
+  await js(`{ const v = document.querySelector('#destination'); v.value = ${JSON.stringify(path.join(dir, 'prototype', '.parc'))}; v.dispatchEvent(new Event('change')); }`);
+  await js(`${activeBody}.focus()`); press('End', ['control']);
+  await win.webContents.insertText('\n[Guide](https://example.test/guide) [Local](file:///not-a-web-link)\nChoose #fer');
+  await until('document.querySelector(".cm-linkoption")?.textContent.includes("#ferry")');
+  await delay(120); press('Tab');
+  await until(`${activeBody}.textContent.includes('Choose #ferry')`);
+  const guide = 'document.querySelector("[data-current] a[data-parc-url]")';
+  assert.equal(await js(`${guide}?.textContent`), 'Guide');
+  assert.equal(await js('document.querySelectorAll("[data-current] a[data-parc-url]").length'), 1);
+  assert.equal(openedLinks.length, 0);
+  await js(`${guide}.click()`); await eventually(() => openedLinks.length === 1);
+  await assert.rejects(js('window.parc.openExternal("file:///not-a-web-link")'), /Only web and email/);
+  await js(`${activeBody}.focus()`); press('End', ['control']); await delay(150);
+  await win.webContents.insertText(' [['); await delay(120); press('Space', ['control']);
+  await until('!!document.querySelector(".cm-linkoption")');
+  await win.webContents.insertText('Harbour sketch');
+  const createOption = 'document.querySelector(".cm-linkoption")?.textContent.includes("Create “Harbour sketch”")';
+  await until(createOption);
+  answers.push(0); await delay(120); press('Return'); await eventually(() => !answers.length);
+  assert.ok(!(await prototype.list()).some(r => r.title === 'Harbour sketch'));
+  await until(`${activeBody}.textContent.includes('[[Harbour sketch')`);
+  press('Space', ['control']); await until(createOption);
+  answers.push(1); await delay(120); press('Return');
+  await until(`[...${activeBody}.querySelectorAll('.md-wiki, .md-wikihint')].some(el => el.textContent.includes('Harbour sketch'))`);
+  const createdTarget = (await prototype.list()).find(r => r.title === 'Harbour sketch');
+  assert.ok(createdTarget);
+  await until(`(async () => (await Promise.all((await window.parc.recoverableDrafts()).map(id => window.parc.loadDraft(id)))).some(d => d?.body.includes('Choose #ferry [[${createdTarget.id}]]')))()`);
+  assert.ok(!(await other.list()).some(r => r.title === 'Harbour sketch'));
   assert.equal(await js(`${otherBody}.textContent`), otherBefore);
   answers.push(1); // Discard the unsaved test draft.
   await js('document.dispatchEvent(new KeyboardEvent("keydown", { key:"w", ctrlKey:true, bubbles:true }))');
