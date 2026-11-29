@@ -10,7 +10,8 @@
 //! meaning model (words, tags and links), checked on every run.
 //! `scorecard-meaning.txt` adds the model ([`embed::MODEL`]) and is checked
 //! when the model is installed in [`embed::model_dir`]; otherwise that test
-//! says it was skipped. `PARC_RECALL_MODEL=<catalog id>` scores another
+//! says it was skipped (or fails if `PARC_RECALL_REQUIRE_MODEL=1`, as in CI).
+//! `PARC_RECALL_MODEL=<catalog id>` scores another
 //! model of [`embed::CATALOG`] into `scorecard-meaning-<id>.txt`.
 //!
 //! Two totals, never blended: sources found within each case's limit, and
@@ -65,6 +66,12 @@ fn installed_model() -> Option<Model> {
     };
     let dir = embed::model_dir(spec).expect("no data folder for models");
     if !embed::is_installed(spec, &dir) {
+        assert!(
+            std::env::var("PARC_RECALL_REQUIRE_MODEL").as_deref() != Ok("1"),
+            "the required meaning model {} is missing or incomplete in {}",
+            spec.id,
+            dir.display()
+        );
         eprintln!(
             "skipped: the meaning model {} is not installed in {}",
             spec.id,
@@ -532,6 +539,7 @@ fn scorecard(bench: &Bench) -> String {
     )
     .unwrap();
     writeln!(out).unwrap();
+    writeln!(out, "Cases: {}", bench.cases.len()).unwrap();
     writeln!(
         out,
         "Sources found within each case's limit: {found} of {wanted}"

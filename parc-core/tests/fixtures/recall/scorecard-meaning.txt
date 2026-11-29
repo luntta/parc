@@ -1,15 +1,16 @@
 Recall scorecard: with meaning, paraphrase-multilingual-minilm-l12-v2@e8f8c211226b (similar from 0.47, unrelated below 0.2)
 Fixtures: tests/fixtures/recall/*.json. Accept changes: PARC_RECALL_BLESS=1 cargo test -p parc-core --test recall_bench
 
-Sources found within each case's limit: 7 of 11
-Abstained where nothing is related:     4 of 4
-Unexpected fragments within the limits: 5
+Cases: 20
+Sources found within each case's limit: 9 of 15
+Abstained where nothing is related:     6 of 6
+Unexpected fragments within the limits: 7
 
-Meaning, seed to an earlier fragment it isn't about (771 pairs): median 0.127, 75th percentile 0.217, 90th 0.293, 99th 0.428, highest 0.635
-Meaning, seed to an expected source (11 pairs): lowest 0.289, median 0.479, highest 0.648
+Meaning, seed to an earlier fragment it isn't about (1262 pairs): median 0.124, 75th percentile 0.215, 90th 0.295, 99th 0.426, highest 0.635
+Meaning, seed to an expected source (15 pairs): lowest 0.170, median 0.479, highest 0.648
 
 == abstain: coffee filters (Finnish)  [abstained]
-   closest unexpected: background/batch_cooking, meaning 0.342
+   closest unexpected: revisit/scale_en, meaning 0.376
 
 == abstain: flights to Lisbon  [abstained]
    closest unexpected: background/tallinn, meaning 0.359
@@ -23,17 +24,18 @@ Meaning, seed to an expected source (11 pairs): lowest 0.289, median 0.479, high
    closest unexpected: ferry/capture, meaning 0.367
 
 == ferry: private questions, 2 years  [found 0 of 1 in the top 1]
-   wanted   ferry/old_observation: not returned; shares no words with the seed; meaning 0.289 (#9 by meaning)
+   wanted   ferry/old_observation: not returned; shares no words with the seed; meaning 0.289 (#10 by meaning)
    returned 1. ferry/recent_distractor      words: orientation, room, volunteer; similar 0.635
             2. background/spring_fair       words: people, volunteer; meaning 0.309
+            3. revisit/hall_log             words: room; similar 0.491
    closest unexpected: ferry/recent_distractor, meaning 0.635
 
 == ferry: kitchen timer  [abstained]
-   closest unexpected: paraphrase/standup_old, meaning 0.379
+   closest unexpected: revisit/hall_log, meaning 0.418
 
 == Finnish to English: who brings what, 3 years  [found 0 of 1 in the top 3]
-   wanted   languages/potluck_en: not returned; shares no words with the seed; meaning 0.324 (#5 by meaning)
-   closest unexpected: paraphrase/garden_old, meaning 0.439
+   wanted   languages/potluck_en: not returned; shares no words with the seed; meaning 0.324 (#7 by meaning)
+   closest unexpected: revisit/scale_fi, meaning 0.457
 
 == English to Finnish: skipping gears, 2 years  [found 1 of 1 in the top 3]
    wanted   languages/bike_fi: rank 1; meaning 0.557 (#1 by meaning)
@@ -66,6 +68,32 @@ Meaning, seed to an expected source (11 pairs): lowest 0.289, median 0.479, high
             2. background/raised_bed        tags: garden; meaning 0.397
             3. paraphrase/garden_old        tags: garden; meaning 0.342
    closest unexpected: background/raised_bed, meaning 0.397
+
+== long mixed note: dining room acoustics  [found 1 of 1 in the top 3]
+   wanted   revisit/hall_log: rank 1; meaning 0.516 (#1 by meaning)
+   returned 1. revisit/hall_log             similar 0.516
+            2. background/pikkujoulut       similar 0.487
+   closest unexpected: background/pikkujoulut, meaning 0.487
+
+== Finnish to English: descaling the kettle  [found 0 of 1 in the top 3]
+   wanted   revisit/scale_en: not returned; shares no words with the seed; meaning 0.427 (#2 by meaning)
+   returned 1. background/compost           similar 0.509
+   closest unexpected: background/compost, meaning 0.509
+
+== English to Finnish: bent paintbrushes  [found 1 of 1 in the top 3]
+   wanted   revisit/brush_fi: rank 1; meaning 0.609 (#1 by meaning)
+   returned 1. revisit/brush_fi             similar 0.609
+   closest unexpected: paraphrase/sourdough_seed, meaning 0.375
+
+== paraphrase: placing a reminder in the way  [found 0 of 1 in the top 3]
+   wanted   revisit/parcel: not returned; shares no words with the seed; meaning 0.170 (#28 by meaning)
+   closest unexpected: background/bike_service, meaning 0.398
+
+== abstain: sealing wax  [abstained]
+   closest unexpected: revisit/book_press, meaning 0.423
+
+== abstain: press credential, not a book press  [abstained]
+   closest unexpected: background/passport, meaning 0.298
 
 == transcript: floppy tomato starts, 3 years  [found 1 of 1 in the top 3]
    wanted   transcript/seedlings_old: rank 3; meaning 0.648 (#1 by meaning)

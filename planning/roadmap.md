@@ -1,6 +1,6 @@
 # Roadmap: what's next
 
-Updated 2026-11-26. From a ranked list of what would make parc a world-class app.
+Recall updated 2026-11-29; other sections last reviewed 2026-11-26.
 
 ## Done
 
@@ -17,7 +17,7 @@ Updated 2026-11-26. From a ranked list of what would make parc a world-class app
   - A Hyprland binding (Lua) that focuses an open capture window or opens one, and a window rule that floats, centres and pins it: in `parc-desktop/README.md`. Tested and verified with a real `Super+N` keypress.
 - **Recall, step 1: the benchmark** (2026-11-24):
   - `cargo test -p parc-core --test recall_bench` loads every `parc-core/tests/fixtures/recall/*.json` into one temporary vault, with real ULIDs dated by `created_at`. It then scores each case and compares the result with the committed `scorecard-lexical.txt`. `PARC_RECALL_BLESS=1` saves a new scorecard.
-  - 12 cases: the ferry case, the same idea in other words 1 and 3 years later, two notes that disagree, a noisy dictated capture, Finnish↔English pairs, a Finnish pair where inflection leaves no word in common, a tagged pair, a control case that shares words, and four captures with nothing related.
+  - Original fixtures: the ferry case, the same idea in other words 1 and 3 years later, two notes that disagree, a noisy dictated capture, Finnish↔English pairs, a Finnish pair where inflection leaves no word in common, a tagged pair, a control case that shares words, and four captures with nothing related. See the [current count and scorecards](#1-recall) below.
   - `parc_core::recall` is the first retriever. It ranks by shared words (full-text index, BM25), shared tags and links, merges the rankings by reciprocal rank, and needs a link, a shared tag or two shared words before it returns anything.
   - Baseline: **1 of 11** sources found (only the control) and **3 of 4** correct abstentions. The client pitch matches a football pitch. Most sources the baseline misses share no words with their capture; the scorecard says which words each one shares.
 - **Recall, step 2: one call for the evidence** (2026-11-24):
@@ -70,31 +70,20 @@ Updated 2026-11-26. From a ranked list of what would make parc a world-class app
   - **Promote / Convert Type & Templates**: `fragment.promote` JSON-RPC + saved-fragment type switcher dropdown + `Go to…` conversion commands; untouched new captures pre-fill `<vault>/templates/<type>.md` without marking dirty or prompting on close.
   - **Trash, Vault Health, Vault Management & Actionable Pulse** (`views.js`): Trash view (`trash.list`, `trash.purge`, Restore & Empty), Vault health view (`vault.doctor` clickable findings + `vault.reindex`), **New vault…** and **Remove vault…** (files on disk untouched), and daily-review Pulse sections (**Needs attention**, **Stale open work**, **From the archive**).
 
-## Next
-
 ### 1. Recall
 
-The feature that sets parc apart, and the product test in [ai-second-brain.md](ai-second-brain.md): dictate a thought, then find a related note from two years ago that used different words.
+**Done — 2026-11-29.** Saved fragments and unsaved drafts use the same retriever through the CLI, JSON-RPC, read-only MCP, and the editor's Related panel. The local multilingual model can find older notes even when the wording or language changes. Quick Capture's Related strip is a separate Step 3 deliverable.
 
-Each step can be reviewed on its own:
-
-1. ~~Benchmark~~ (done, above).
-2. ~~`recall.context`~~ (done, above).
-3. ~~A local multilingual embedding model~~ (done, above). Follow-ups:
-   - CI never runs the meaning scorecard (no model there); cache the 480 MB download in CI, or run it before each release.
-   - Keep vectors in memory in a long-running server: at 10,000 notes, reading them from SQLite is most of the 20 ms meaning adds.
-   - Batch several notes per forward pass when filling, so weights are read once per batch rather than once per note (filling is memory-bound).
-   - The benchmark has 12 cases and decided both thresholds; add cases (more paraphrases, longer notes, Finnish↔English) before tuning further.
-   - Deleting the model takes effect when parc restarts; the servers keep it loaded until then.
-4. ~~The Related panel~~ (done, above). Still to do:
-   - the quick capture window (`Super+N`) has no panel yet (covered under step 3 below)
-   - ~~a long-running `parc-server` child~~ (done in Step 1 above)
-
-Cheap lexical improvements were measured (see step 3 above): tied tag and link ranks kept, prefix matching dropped.
+- **Final benchmark:** six new cases brought the original 14 to **20**, without changing the model or thresholds. [Lexical recall](../parc-core/tests/fixtures/recall/scorecard-lexical.txt) finds **2/15** expected sources and abstains **5/6** times; [semantic recall](../parc-core/tests/fixtures/recall/scorecard-meaning.txt) finds **9/15** and abstains **6/6** times. Rust CI checks the pinned model's hashes and requires the semantic scorecard and tokenizer tests. To reproduce locally with the model installed: `PARC_RECALL_REQUIRE_MODEL=1 cargo test --locked -p parc-core --test recall_bench --test tokenizer`.
+- **Ranking fixes:** a common tag still counts when more than 50 candidates tie; matches due only to diacritic folding no longer earn an exact-word boost.
+- **Follow-up idea, not a release blocker:** distinguish ranking misses from evidence-cutoff misses (Parc idea `01M8KKKKZ8PFEGSM53JM0KV0K1`). The kettle source ranked second but fell below the cutoff; the reminder analogy ranked 28th. Compare changes on fresh labeled cases, tracking unwanted suggestions as well as hits and correct abstentions.
+- **Deferred engineering work:** cache vectors in long-running servers, batch multiple notes per model pass, and unload a deleted model without a restart.
 
 ### 2. ~~Agent~~ (done)
 
 Core Agent view (Sign in with ChatGPT, GitHub Copilot provider, read-only MCP vault tools, saved chats) is done (see `## Done` above). Follow-up workflow enhancements (saving answers to the vault, context pruning, additional providers) are tracked under **Step 4** below.
+
+## Next
 
 ### 3. Writing, Navigation & Quick Capture Craft
 

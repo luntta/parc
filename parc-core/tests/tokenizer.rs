@@ -77,6 +77,12 @@ fn the_tokenizer_gives_the_tokens_hugging_faces_does() {
     let mut checked = 0;
     for spec in embed::CATALOG {
         let Some(dir) = embed::model_dir(spec).filter(|d| embed::is_installed(spec, d)) else {
+            assert!(
+                spec.id != embed::MODEL.id
+                    || std::env::var("PARC_RECALL_REQUIRE_MODEL").as_deref() != Ok("1"),
+                "the tokenizer check requires the installed model {}",
+                spec.id
+            );
             continue;
         };
         let file = dir.join("tokenizer.json");

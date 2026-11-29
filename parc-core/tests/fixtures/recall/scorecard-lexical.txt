@@ -1,8 +1,9 @@
 Recall scorecard: lexical baseline (parc_core::recall)
 Fixtures: tests/fixtures/recall/*.json. Accept changes: PARC_RECALL_BLESS=1 cargo test -p parc-core --test recall_bench
 
-Sources found within each case's limit: 2 of 11
-Abstained where nothing is related:     3 of 4
+Cases: 20
+Sources found within each case's limit: 2 of 15
+Abstained where nothing is related:     5 of 6
 Unexpected fragments within the limits: 4
 
 == abstain: coffee filters (Finnish)  [abstained]
@@ -48,6 +49,22 @@ Unexpected fragments within the limits: 4
    returned 1. background/compost           tags: garden; words: week
             2. background/raised_bed        tags: garden
             3. paraphrase/garden_old        tags: garden
+
+== long mixed note: dining room acoustics  [found 0 of 1 in the top 3]
+   wanted   revisit/hall_log: not returned; shares no words with the seed
+
+== Finnish to English: descaling the kettle  [found 0 of 1 in the top 3]
+   wanted   revisit/scale_en: not returned; shares no words with the seed
+
+== English to Finnish: bent paintbrushes  [found 0 of 1 in the top 3]
+   wanted   revisit/brush_fi: not returned; shares no words with the seed
+
+== paraphrase: placing a reminder in the way  [found 0 of 1 in the top 3]
+   wanted   revisit/parcel: not returned; shares no words with the seed
+
+== abstain: sealing wax  [abstained]
+
+== abstain: press credential, not a book press  [abstained]
 
 == transcript: floppy tomato starts, 3 years  [found 0 of 1 in the top 3]
    wanted   transcript/seedlings_old: not returned; shares with the seed: tomato

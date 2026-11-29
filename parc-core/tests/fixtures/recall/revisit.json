@@ -1,0 +1,24 @@
+{
+  "description": "New situations, labeled before scoring with the existing thresholds. Includes a passage late in a long mixed-topic note, both cross-language directions, an indirect reminder, and two captures that should return nothing.",
+  "fragments": [
+    {"key":"hall_log","created_at":"2022-06-04T18:00:00Z","type":"note","title":"Saturday in the parish hall","body":"The caretaker left the side door unlocked. We carried folding tables from the upstairs cupboard into the smaller room because the big room was booked for choir practice. There were just enough chairs once we brought down the two blue ones from the landing. Someone had already laid out the programmes from the previous evening. I put those in a box under the stairs.\n\nCounting cups took much longer than anyone had allowed for. The narrow cupboard door sticks against the floor and has to be lifted a little before it will swing out. The spare saucers are on the shelf behind the tea towels, not with the plates. At the end someone will need to take the key back to the caretaker and check the lamps in the lobby.\n\nDuring supper I couldn't make out my neighbour's voice over the clatter. In the smaller room the bare walls threw every conversation straight back at us. Hanging the heavy curtains and putting runners under the dishes finally let us hear each other across the table."},
+    {"key":"dining","created_at":"2025-07-04T18:00:00Z","type":"note","title":"Too loud to talk","body":"A restaurant where all the surfaces are hard is exhausting. Fabric would absorb some of that echo."},
+    {"key":"scale_en","created_at":"2022-08-24T07:00:00Z","type":"note","title":"Chalky flakes in the kettle","body":"Limescale kept peeling off into the tea. Citric acid dissolved the white crust on the heating element."},
+    {"key":"scale_fi","created_at":"2025-08-25T07:00:00Z","type":"note","title":"Vedenkeitin","body":"Pohjassa on taas vaalea kalkkikerros. Millä sen sai viimeksi irti?"},
+    {"key":"brush_fi","created_at":"2023-03-12T12:30:00Z","type":"note","title":"Vesivärisiveltimet","body":"Jos siveltimen jättää kuivumaan harjakset alaspäin purkkiin, kärki vääntyy. Pesun jälkeen kannattaa kuivattaa siveltimet vaakatasossa."},
+    {"key":"brush_en","created_at":"2025-03-14T13:00:00Z","type":"note","title":"Bent tips","body":"My watercolour brushes lose their points when I stand them in a jar to dry."},
+    {"key":"parcel","created_at":"2022-09-03T16:00:00Z","type":"note","title":"Returned the library books at last","body":"I put the novels against the front door. Impossible to leave for work without picking them up."},
+    {"key":"repair","created_at":"2025-09-04T18:00:00Z","type":"idea","title":"Make forgetting inconvenient","body":"Hang the broken watch on my bicycle handlebars tonight so it actually gets to the jeweller tomorrow."},
+    {"key":"wax","created_at":"2025-03-03T10:30:00Z","type":"todo","title":"Seal the birthday envelope","body":"Melt the purple sealing wax onto the flap before posting it."},
+    {"key":"book_press","created_at":"2023-02-22T14:00:00Z","type":"note","title":"Binding a book","body":"Leave the newly glued covers in the press overnight under a board."},
+    {"key":"press_pass","created_at":"2025-02-24T14:30:00Z","type":"todo","title":"Renew my press pass","body":"Upload a new portrait to the journalists' association."}
+  ],
+  "cases": [
+    {"name":"long mixed note: dining room acoustics","seed":"dining","expected_evidence":["hall_log"],"candidate_limit":3,"why":"The relevant observation is in the last paragraph, not the heading or first model window."},
+    {"name":"Finnish to English: descaling the kettle","seed":"scale_fi","expected_evidence":["scale_en"],"candidate_limit":3},
+    {"name":"English to Finnish: bent paintbrushes","seed":"brush_en","expected_evidence":["brush_fi"],"candidate_limit":3},
+    {"name":"paraphrase: placing a reminder in the way","seed":"repair","expected_evidence":["parcel"],"candidate_limit":3,"why":"Different objects and errands; the earlier note describes the same reminder technique."},
+    {"name":"abstain: sealing wax","seed":"wax","expected_evidence":[],"expected_result":"abstain"},
+    {"name":"abstain: press credential, not a book press","seed":"press_pass","expected_evidence":[],"expected_result":"abstain"}
+  ]
+}
