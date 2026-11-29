@@ -4,6 +4,10 @@ A local-first Electron workspace for Linux and macOS. Choose a vault from the sw
 
 Type `#` in the editor for tags from the fragment’s vault. With a vault selected, choosing **Create “title”…** from the `[[` picker asks before creating a fragment there. Only the target is saved; the source link remains a draft edit. Click a rendered web or email link to open it, or Ctrl+click (⌘+click on macOS) while editing that line.
 
+**Writing shortcuts** (Cmd on macOS): Ctrl+B toggles bold, Ctrl+I italic, and <kbd>Ctrl+`</kbd> inline code. Ctrl+L turns a line into a task or checks/unchecks an existing one. Tab and Shift+Tab indent or outdent a list item with its children; elsewhere Tab keeps its usual behavior. Markdown tables retain their editable pipes and source.
+
+**Heading outline** (Ctrl+Shift+O in the editor, also in Go to… and Fragment actions) lists headings in document order, including underlined headings but not examples inside code blocks. Use ↑/↓ and Enter to jump; Escape returns to the editor without moving the caret.
+
 ### Types and fields
 
 A new capture starts as the vault's default type (a note unless Vault settings say otherwise); its badge (**New note ▾**) picks any type the vault has switched on. The row under the badge holds the type's fields: enum fields such as status, priority, likelihood or impact open a menu of the schema's values, date fields such as due open a calendar, and tags are added with the tag button and removed with their ×. On a saved fragment each field change is saved at once, as it is in `parc tui`; the text keeps its own Save. On a new capture they wait for its first save. When the schema declares a `toggle:` (todos flip open/done, decisions proposed/accepted, risks identified/resolved), the status mark toggles it, and so does **T** outside the editor.

@@ -738,9 +738,33 @@ async function check() {
   await until(`(async () => (await Promise.all((await window.parc.recoverableDrafts()).map(id => window.parc.loadDraft(id)))).some(d => d?.body.includes('Choose #ferry [[${createdTarget.id}]]')))()`);
   assert.ok(!(await other.list()).some(r => r.title === 'Harbour sketch'));
   assert.equal(await js(`${otherBody}.textContent`), otherBefore);
+  section('Markdown shortcuts, GFM tables and heading navigation');
+  const modKey = process.platform === 'darwin' ? 'meta' : 'control';
+  const hasDraftText = text => `(async () => (await Promise.all((await window.parc.recoverableDrafts()).map(id => window.parc.loadDraft(id)))).some(d => d?.body.includes(${JSON.stringify(text)})))()`;
+  await js(`${activeBody}.focus()`); press('A', [modKey]); await delay(80);
+  await win.webContents.insertText('# Overview\n\n```md\n# Example only\n```\n\n## Tasks\n\n| Left | Right |\n| --- | --- |\n| a | b |\n\n- parent\n- child');
+  await until(`!!${activeBody}.querySelector('.md-tableheader') && !!${activeBody}.querySelector('.md-tablerow')`);
+  press('Tab'); await until(hasDraftText('- parent\n  - child'));
+  press('Tab', ['shift']); await until(hasDraftText('- parent\n- child'));
+  press('L', [modKey]); await until(hasDraftText('- [ ] child'));
+  press('L', [modKey]); await until(hasDraftText('- [x] child'));
+  press('Z', [modKey]); await until(hasDraftText('- [ ] child'));
+  // Select the last word; bold is a single draft transaction and Undo restores the original.
+  press('Left', ['control','shift']); press('B', [modKey]); await until(hasDraftText('- [ ] **child**'));
+  press('Z', [modKey]); await until(hasDraftText('- [ ] child'));
+  press('O', [modKey,'shift']);
+  const outline = 'document.querySelector("[data-current] .doc-outline")';
+  await until(`${outline}?.querySelectorAll('li button').length === 2`);
+  assert.deepEqual(await js(`[...${outline}.querySelectorAll('li button')].map(b => b.textContent)`), ['Overview','Tasks']);
+  await js(`${outline}.querySelector('li button').focus()`); press('Down');
+  await until('document.activeElement.getAttribute("aria-label") === "Heading 2: Tasks"');
+  press('Return');
+  await until(`!${outline} && document.activeElement === ${activeBody}`);
+  await win.webContents.insertText('Here: '); await until(hasDraftText('Here: ## Tasks'));
+  assert.equal(await js(`${otherBody}.textContent`), otherBefore);
   answers.push(1); // Discard the unsaved test draft.
   await js('document.dispatchEvent(new KeyboardEvent("keydown", { key:"w", ctrlKey:true, bubbles:true }))');
-  await until(`!${activeBody} || !${activeBody}.textContent.includes('fern moss moss')`);
+  await until(`!${activeBody} || !${activeBody}.textContent.includes('Overview')`);
   await js('document.dispatchEvent(new KeyboardEvent("keydown", { key:"f", ctrlKey:true, bubbles:true }))');
   await until('!!document.querySelector("[data-current] .search-form:not([hidden])")');
   section('Agent with ChatGPT');

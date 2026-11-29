@@ -5,6 +5,8 @@ import { search, openSearchPanel, closeSearchPanel } from '@codemirror/search';
 import { documentFindPanel } from './document-find.js';
 import { linkCompletion } from './editor-links.js';
 import { externalRange, externalEvents } from './editor-external.mjs';
+import { formattingKeys } from './editor-format.mjs';
+import { outline, toggleOutline } from './editor-outline.mjs';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
@@ -167,6 +169,9 @@ function liveMarks(view, links) {
         }
       }
       if (/^ATXHeading[1-6]$/.test(node.name)) ranges.push(Decoration.line({ class: `md-heading md-h${node.name.at(-1)}` }).range(line.from));
+      if (node.name === 'TableHeader' || node.name === 'TableRow' || (node.name === 'TableDelimiter' && parent === 'Table'))
+        ranges.push(Decoration.line({ class: 'md-table-line md-' + node.name.toLowerCase() }).range(line.from));
+      if (node.name === 'TableDelimiter') ranges.push(Decoration.mark({ class: 'md-table-rule' }).range(node.from, node.to));
       if (node.name === 'QuoteMark') ranges.push(Decoration.line({ class: 'md-quote' }).range(line.from));
       if (node.name === 'HorizontalRule') ranges.push(Decoration.mark({ class: 'md-hr' }).range(node.from, node.to));
       if (node.name === 'Task' && /^\[[xX]\]/.test(doc.sliceString(node.from, node.from + 3))) ranges.push(Decoration.mark({ class: 'md-done' }).range(node.from + 3, node.to));
@@ -324,13 +329,15 @@ export function markdownEditor(parent, onChange, links = NO_LINKS) {
   const extensions = [EditorView.cspNonce.of(STYLE_NONCE), history(), markdown({ base: markdownLanguage }), live, syntaxHighlighting(style), EditorView.lineWrapping, linkCompletion(links, CODE),
     ...(links.external ? [EditorView.domEventHandlers(externalEvents(links))] : []),
     search({ top: true, literal: true, createPanel: documentFindPanel }),
-    keymap.of([{ key: 'Escape', run: closeSearchPanel }, ...defaultKeymap, ...historyKeymap]), placeholder('Write in Markdown, or dictate a thought…'),
+    outline, keymap.of([...formattingKeys, { key: 'Mod-Shift-o', run: toggleOutline },
+      { key: 'Escape', run: closeSearchPanel }, ...defaultKeymap, ...historyKeymap]), placeholder('Write in Markdown, or dictate a thought…'),
     EditorView.contentAttributes.of({ 'aria-label': 'Fragment body, Markdown', spellcheck: 'true' }), lock.of(EditorView.editable.of(true)),
     EditorView.updateListener.of(u => { if (u.docChanged && !u.transactions.some(t => t.annotation(syncing))) onChange(); })];
   const view = new EditorView({ state: EditorState.create({ extensions }), parent });
   return {
     text: () => view.state.doc.toString(), focus: () => view.focus(),
     find: () => openSearchPanel(view),
+    toggleOutline: () => toggleOutline(view),
     load(doc) { view.setState(EditorState.create({ doc, extensions })); }, // reset undo history across fragments
     // The same fragment, as just saved: keep the caret, selection, scroll and Undo, changing only what differs.
     sync(doc) {

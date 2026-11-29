@@ -2388,6 +2388,11 @@ function findInDocument() {
   if (d.sourceViewer?.isActive()) d.ui.railNotes.click();
   d.editor.find();
 }
+function toggleHeadingOutline(d = cur()) {
+  if (!d || blocking()) return;
+  if (d.sourceViewer?.isActive()) d.ui.railNotes.click();
+  d.editor.toggleOutline();
+}
 function commands() {
   const out = [], add = (label, run, extra = {}) => out.push({ label, run, ...extra });
   const startAs = defaultType(scope), d = cur();
@@ -2395,6 +2400,7 @@ function commands() {
   for (const s of enabledTypes(scope)) if (s.name !== startAs) add(`New ${s.name}`, () => newCapture(s.name), { glyph: typeIcon(s.name), keywords: 'create capture' });
   add('Search', () => action(() => openView('search')), { icon: 'search', keys: `${mod} F` });
   if (d) add('Find and replace in document', findInDocument, { icon: 'search', keys: isMac ? '⌘ ⌥ F' : 'Ctrl H', keywords: 'search current fragment body' });
+  if (d) add('Toggle heading outline', () => toggleHeadingOutline(d), { icon: 'list', keys: `${mod} Shift O`, keywords: 'headings navigate markdown' });
   add('Search inside fragments', () => goTo.open('/'), { icon: 'search', keys: `${mod} Shift F`, keywords: 'grep text find lines body content' });
   add('Graph of the vault', () => action(() => openView('graph')), { icon: 'graph', keys: 'G', keywords: 'links' });
   add('Pulse', () => action(() => openView('pulse')), { icon: 'pulse', keys: 'P', keywords: 'stats counts home' });
@@ -2561,7 +2567,7 @@ $('openSettings').onclick = () => openSettings().catch(status);
 $('quickCapture').onclick = () => api.openCapture().catch(status);
 $('fragmentMenu').addEventListener('aihio-select', e => {
   e.stopPropagation();
-  ({ attach: attachFiles, history: showHistory, copy: copyLink, archive: toggleArchive, trash: trashOpened })[e.detail.value]?.(cur());
+  ({ attach: attachFiles, history: showHistory, outline: toggleHeadingOutline, copy: copyLink, archive: toggleArchive, trash: trashOpened })[e.detail.value]?.(cur());
 });
 $('vaultMenu').addEventListener('aihio-select', e => {
   const v = e.detail.value;
