@@ -18,6 +18,8 @@ parc init
 parc init --global
 ```
 
+`parc init` asks which built-in types (note, todo, decision, risk, idea) you want to use; press Enter to keep them all, or pass `-y` to skip the questions.
+
 parc finds your vault by walking up from the current directory, then falling back to `~/.parc/`. Inside a project-local vault, use `parc -g` or `parc --global` to write to the global vault instead.
 
 ## 2. Capture a thought
@@ -77,7 +79,7 @@ parc set 01JQ7V status done
 
 ## 6. Bring it back to the surface
 
-`parc today` prints a daily digest — what you've touched, what's due, what's open and high priority. Bare `parc` in a terminal opens the [TUI]({{ '/cli/tui/' | url }}); piped or redirected, it falls back to the same digest.
+`parc today` prints a daily digest — what you've touched, what's due, what's open and high priority. Bare `parc` prints the same digest; in a terminal it adds the inbox count and a few commands to start from.
 
 ```bash
 parc today                # daily digest

@@ -18,6 +18,5 @@ pub fn run(vault: &Path, socket: bool, socket_path: Option<String>) -> Result<()
         parc_server::TransportMode::Stdio
     };
 
-    let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(parc_server::run(vault.to_path_buf(), transport))
+    parc_server::serve(vault.to_path_buf(), transport, true)
 }

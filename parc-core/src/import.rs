@@ -1,11 +1,10 @@
-use std::path::Path;
-
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 use crate::error::ParcError;
 use crate::fragment::{self, Fragment};
+use crate::ops::Writer;
 
 #[derive(Debug, Clone)]
 pub enum ImportStatus {
@@ -22,16 +21,20 @@ pub struct ImportResult {
 }
 
 /// Import fragments from a JSON string. Returns results for each entry.
-/// If `dry_run` is true, validates but doesn't write anything.
+/// Each is created through `writer`, as any new fragment is: validated, its
+/// type turned on, hooks run, indexed. If `dry_run` is true, entries are
+/// validated as they would be but nothing is written and no hook runs.
 pub fn import_json(
-    vault: &Path,
+    writer: &mut Writer,
     json_str: &str,
     dry_run: bool,
 ) -> Result<Vec<ImportResult>, ParcError> {
     let entries: Vec<Value> =
         serde_json::from_str(json_str).map_err(|e| ParcError::ParseError(e.to_string()))?;
 
-    let existing_ids = fragment::list_fragment_ids(vault)?;
+    let vault = writer.vault().to_path_buf();
+    let existing_ids = fragment::list_fragment_ids(&vault)?;
+    let types = crate::config::load_config(&vault)?.types;
     let mut results = Vec::new();
 
     for entry in &entries {
@@ -152,30 +155,21 @@ pub fn import_json(
             body,
         };
 
-        if dry_run {
-            results.push(ImportResult {
-                id,
-                title,
-                status: ImportStatus::Created,
-            });
+        let outcome = if dry_run {
+            types
+                .check_enabled(&frag.fragment_type)
+                .and_then(|()| fragment::validate_fragment_in_vault(&vault, &frag))
         } else {
-            match fragment::create_fragment(vault, &frag) {
-                Ok(_) => {
-                    results.push(ImportResult {
-                        id,
-                        title,
-                        status: ImportStatus::Created,
-                    });
-                }
-                Err(e) => {
-                    results.push(ImportResult {
-                        id,
-                        title,
-                        status: ImportStatus::Error(e.to_string()),
-                    });
-                }
-            }
-        }
+            writer.create(frag).map(|_| ())
+        };
+        results.push(ImportResult {
+            id,
+            title,
+            status: match outcome {
+                Ok(()) => ImportStatus::Created,
+                Err(e) => ImportStatus::Error(e.to_string()),
+            },
+        });
     }
 
     Ok(results)

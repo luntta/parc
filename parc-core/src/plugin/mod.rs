@@ -89,8 +89,18 @@ pub fn load_manifest(path: &Path) -> Result<PluginManifest, ParcError> {
 }
 
 /// Scan the vault's `plugins/` directory for `.toml` manifest files.
+/// Manifests that can't be used are skipped; see
+/// [`discover_plugins_with_warnings`] for why.
 pub fn discover_plugins(vault: &Path) -> Result<Vec<DiscoveredPlugin>, ParcError> {
-    let plugins_dir = vault.join("plugins");
+    discover_plugins_with_warnings(vault, &mut Vec::new())
+}
+
+/// [`discover_plugins`], adding a line to `warnings` for each manifest it skips.
+pub fn discover_plugins_with_warnings(
+    vault: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<DiscoveredPlugin>, ParcError> {
+    let plugins_dir = crate::secure_fs::real_dir(vault, &["plugins"])?;
     if !plugins_dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -103,10 +113,10 @@ pub fn discover_plugins(vault: &Path) -> Result<Vec<DiscoveredPlugin>, ParcError
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) == Some("toml") {
             if is_symlink(&path)? {
-                eprintln!(
-                    "Warning: skipping symlinked plugin manifest {}",
+                warnings.push(format!(
+                    "skipping symlinked plugin manifest {}",
                     path.display()
-                );
+                ));
                 continue;
             }
             match load_manifest(&path) {
@@ -120,19 +130,19 @@ pub fn discover_plugins(vault: &Path) -> Result<Vec<DiscoveredPlugin>, ParcError
                         });
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Warning: skipping invalid plugin manifest {}: {}",
+                        warnings.push(format!(
+                            "skipping invalid plugin manifest {}: {}",
                             path.display(),
                             e
-                        );
+                        ));
                     }
                 },
                 Err(e) => {
-                    eprintln!(
-                        "Warning: skipping plugin manifest {}: {}",
+                    warnings.push(format!(
+                        "skipping plugin manifest {}: {}",
                         path.display(),
                         e
-                    );
+                    ));
                 }
             }
         }
@@ -145,7 +155,7 @@ pub fn discover_plugins(vault: &Path) -> Result<Vec<DiscoveredPlugin>, ParcError
 pub fn validate_manifest(manifest: &PluginManifest, vault: &Path) -> Result<(), ParcError> {
     validate_manifest_metadata(manifest)?;
 
-    let plugins_dir = vault.join("plugins");
+    let plugins_dir = crate::secure_fs::real_dir(vault, &["plugins"])?;
     let wasm_path = resolve_plugin_wasm_path(manifest, &plugins_dir)?;
     let metadata = std::fs::symlink_metadata(&wasm_path).map_err(|e| {
         ParcError::PluginError(format!(

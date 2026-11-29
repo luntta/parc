@@ -1,4 +1,5 @@
-use chrono::NaiveDate;
+use std::collections::BTreeMap;
+
 use rusqlite::Connection;
 
 use crate::date::{self, RelativeDate};
@@ -33,6 +34,12 @@ pub enum HasCondition {
     Attachments,
     Links,
     Due,
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InScope {
+    Files,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +71,7 @@ pub enum Filter {
     Has(HasCondition),
     Linked(String),
     Is(IsCondition),
+    In(InScope),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +93,7 @@ pub enum SortOrder {
     Score,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SearchQuery {
     pub text_terms: Vec<TextTerm>,
     pub filters: Vec<Filter>,
@@ -93,15 +101,13 @@ pub struct SearchQuery {
     pub limit: Option<usize>,
 }
 
-impl Default for SearchQuery {
-    fn default() -> Self {
-        Self {
-            text_terms: Vec::new(),
-            filters: Vec::new(),
-            sort: SortOrder::default(),
-            limit: None,
-        }
-    }
+/// A matching passage inside an attachment when searching with `in:files`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileHit {
+    pub filename: String,
+    pub part: usize,
+    pub label: String,
+    pub snippet: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -112,13 +118,33 @@ pub struct SearchResult {
     pub status: Option<String>,
     pub tags: Vec<String>,
     pub updated_at: String,
+    pub created_at: String,
     pub snippet: Option<String>,
+    /// Serialized only when true: fuzzy hits don't carry it, so absent means "not known to be archived".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// The type's other frontmatter fields (priority, due, likelihood, …), as indexed. `status` and
+    /// `archived` have their own members and are left out. Fuzzy hits don't carry them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, serde_json::Value>,
+    /// Matching attachment parts when searching with `in:files`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_hits: Vec<FileHit>,
+}
+
+/// Whether the query explicitly searches inside attachment text (`in:files`).
+pub fn has_in_files(query: &SearchQuery) -> bool {
+    query
+        .filters
+        .iter()
+        .any(|f| matches!(f, Filter::In(InScope::Files)))
 }
 
 // ── Parser ─────────────────────────────────────────────────────────────
 
 const FILTER_FIELDS: &[&str] = &[
     "type", "status", "priority", "tag", "due", "created", "updated", "by", "has", "linked", "is",
+    "in",
 ];
 
 /// Parse a DSL query string into a SearchQuery AST.
@@ -135,7 +161,7 @@ pub fn parse_query(input: &str) -> Result<SearchQuery, ParcError> {
 
     while chars.peek().is_some() {
         // Skip whitespace
-        while chars.peek().map_or(false, |c| c.is_whitespace()) {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
             chars.next();
         }
         if chars.peek().is_none() {
@@ -185,12 +211,10 @@ pub fn parse_query(input: &str) -> Result<SearchQuery, ParcError> {
             let value = &token[colon_pos + 1..];
 
             if FILTER_FIELDS.contains(&field) && !value.is_empty() {
-                match parse_filter(field, value) {
-                    Ok(f) => {
-                        filters.push(f);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
+                {
+                    let f = parse_filter(field, value)?;
+                    filters.push(f);
+                    continue;
                 }
             }
         }
@@ -264,6 +288,7 @@ fn parse_filter(field: &str, value: &str) -> Result<Filter, ParcError> {
             "attachments" => Ok(Filter::Has(HasCondition::Attachments)),
             "links" => Ok(Filter::Has(HasCondition::Links)),
             "due" => Ok(Filter::Has(HasCondition::Due)),
+            "status" => Ok(Filter::Has(HasCondition::Status)),
             _ => Err(ParcError::ParseError(format!(
                 "unknown has: condition '{}'",
                 value
@@ -275,6 +300,13 @@ fn parse_filter(field: &str, value: &str) -> Result<Filter, ParcError> {
             "all" => Ok(Filter::Is(IsCondition::All)),
             _ => Err(ParcError::ParseError(format!(
                 "unknown is: condition '{}'",
+                value
+            ))),
+        },
+        "in" => match value {
+            "files" => Ok(Filter::In(InScope::Files)),
+            _ => Err(ParcError::ParseError(format!(
+                "unknown in: scope '{}'",
                 value
             ))),
         },
@@ -347,9 +379,9 @@ fn parse_relative_date(value: &str) -> Option<RelativeDate> {
 }
 
 fn validate_date(value: &str) -> Result<(), ParcError> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d")
-        .map(|_| ())
-        .map_err(|_| ParcError::ParseError(format!("invalid date '{}'", value)))
+    date::parse_ymd(value).map(|_| ()).ok_or_else(|| {
+        ParcError::ParseError(format!("invalid date '{}': expected YYYY-MM-DD", value))
+    })
 }
 
 // ── Date resolution ────────────────────────────────────────────────────
@@ -395,140 +427,133 @@ struct CompiledQuery {
     params: Vec<Box<dyn rusqlite::types::ToSql>>,
 }
 
+/// WHERE conditions for a query's filters, with their parameters.
+#[derive(Default)]
 struct FilterClauses {
     conditions: Vec<String>,
     params: Vec<Box<dyn rusqlite::types::ToSql>>,
-    joins: String,
-    needs_tag_group_by: bool,
     has_is_filter: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+impl FilterClauses {
+    /// Adds a parameter and returns its number for `?N`.
+    fn param(
+        &mut self,
+        param_idx: &mut usize,
+        value: impl rusqlite::types::ToSql + 'static,
+    ) -> usize {
+        self.params.push(Box::new(value));
+        *param_idx += 1;
+        *param_idx - 1
+    }
+}
+
+/// `value` with SQL `LIKE` wildcards escaped, for a pattern with `ESCAPE '\'`.
+fn escape_like(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Adds a condition for each filter, numbering parameters from `*param_idx`.
+///
+/// Negated filters keep rows whose column is NULL, so `status:!done` includes a
+/// note with no status: in SQL `NULL != 'done'` is NULL, which would drop it.
+/// Tag filters are subqueries rather than joins, so a full-text query keeps its
+/// `snippet()` alongside them.
 fn apply_filters(
     filters: &[Filter],
-    conditions: &mut Vec<String>,
-    params: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
-    joins: &mut String,
+    clauses: &mut FilterClauses,
     param_idx: &mut usize,
-    needs_tag_group_by: &mut bool,
-    tag_count: &mut usize,
-    has_is_filter: &mut bool,
 ) -> Result<(), ParcError> {
     for filter in filters {
-        match filter {
+        let condition = match filter {
             Filter::Type { value, negated } => {
-                let op = if *negated { "!=" } else { "=" };
-                conditions.push(format!("f.type {} ?{}", op, *param_idx));
-                params.push(Box::new(value.clone()));
-                *param_idx += 1;
+                let p = clauses.param(param_idx, value.clone());
+                format!("f.type {} ?{p}", if *negated { "!=" } else { "=" })
             }
             Filter::Status { value, negated } => {
-                let op = if *negated { "!=" } else { "=" };
-                conditions.push(format!("f.status {} ?{}", op, *param_idx));
-                params.push(Box::new(value.clone()));
-                *param_idx += 1;
+                let p = clauses.param(param_idx, value.clone());
+                format!("f.status {} ?{p}", if *negated { "IS NOT" } else { "=" })
             }
             Filter::Priority { op, value, negated } => {
                 let priorities = priorities_for_op(*op, value).ok_or_else(|| {
                     ParcError::ParseError(format!("unknown priority '{}'", value))
                 })?;
                 if priorities.is_empty() {
-                    conditions.push("1=0".to_string());
+                    // Nothing is above critical or below none, so `!>critical` is everything.
+                    if *negated { "1=1" } else { "1=0" }.to_string()
                 } else {
                     let placeholders: Vec<String> = priorities
-                        .iter()
-                        .map(|p| {
-                            let ph = format!("?{}", *param_idx);
-                            params.push(Box::new(p.clone()));
-                            *param_idx += 1;
-                            ph
-                        })
+                        .into_iter()
+                        .map(|p| format!("?{}", clauses.param(param_idx, p)))
                         .collect();
-                    let not = if *negated { "NOT " } else { "" };
-                    conditions.push(format!(
-                        "f.priority {}IN ({})",
-                        not,
-                        placeholders.join(", ")
-                    ));
+                    let placeholders = placeholders.join(", ");
+                    if *negated {
+                        format!("(f.priority IS NULL OR f.priority NOT IN ({placeholders}))")
+                    } else {
+                        format!("f.priority IN ({placeholders})")
+                    }
                 }
             }
             Filter::Tag { value, negated } => {
-                if *negated {
-                    conditions.push(format!(
-                        "NOT EXISTS (SELECT 1 FROM fragment_tags WHERE fragment_id = f.id AND tag = ?{})",
-                        *param_idx
-                    ));
-                    params.push(Box::new(value.clone()));
-                    *param_idx += 1;
-                } else {
-                    *tag_count += 1;
-                    joins.push_str(&format!(
-                        " JOIN fragment_tags ft{tag_n} ON ft{tag_n}.fragment_id = f.id AND ft{tag_n}.tag = ?{pi}",
-                        tag_n = *tag_count,
-                        pi = *param_idx,
-                    ));
-                    params.push(Box::new(value.clone()));
-                    *param_idx += 1;
-                    *needs_tag_group_by = true;
-                }
+                let p = clauses.param(param_idx, value.clone());
+                format!(
+                    "f.id {}IN (SELECT fragment_id FROM fragment_tags WHERE tag = ?{p})",
+                    if *negated { "NOT " } else { "" }
+                )
             }
-            Filter::Due(df) => {
-                apply_date_condition("f.due", df, conditions, params, param_idx);
-            }
+            Filter::Due(df) => date_condition("f.due", df, clauses, param_idx),
             Filter::Created(df) => {
-                apply_date_condition(
-                    "date(f.created_at, 'localtime')",
-                    df,
-                    conditions,
-                    params,
-                    param_idx,
-                );
+                date_condition("date(f.created_at, 'localtime')", df, clauses, param_idx)
             }
             Filter::Updated(df) => {
-                apply_date_condition(
-                    "date(f.updated_at, 'localtime')",
-                    df,
-                    conditions,
-                    params,
-                    param_idx,
-                );
+                date_condition("date(f.updated_at, 'localtime')", df, clauses, param_idx)
             }
             Filter::CreatedBy { value, negated } => {
-                let op = if *negated { "!=" } else { "=" };
-                conditions.push(format!("f.created_by {} ?{}", op, *param_idx));
-                params.push(Box::new(value.clone()));
-                *param_idx += 1;
+                let p = clauses.param(param_idx, value.clone());
+                format!(
+                    "f.created_by {} ?{p}",
+                    if *negated { "IS NOT" } else { "=" }
+                )
             }
-            Filter::Has(HasCondition::Links) => {
-                conditions.push(
-                    "EXISTS (SELECT 1 FROM fragment_links WHERE source_id = f.id)".to_string(),
-                );
-            }
-            Filter::Has(HasCondition::Due) => {
-                conditions.push("f.due IS NOT NULL".to_string());
-            }
-            Filter::Has(HasCondition::Attachments) => {
-                conditions.push("f.attachment_count > 0".to_string());
-            }
+            // A link that names no fragment, several, or only its source has no resolved_id.
+            Filter::Has(HasCondition::Links) => "EXISTS (SELECT 1 FROM fragment_links \
+                 WHERE source_id = f.id AND resolved_id IS NOT NULL)"
+                .to_string(),
+            Filter::Has(HasCondition::Due) => "f.due IS NOT NULL".to_string(),
+            Filter::Has(HasCondition::Status) => "f.status IS NOT NULL".to_string(),
+            Filter::Has(HasCondition::Attachments) => "f.attachment_count > 0".to_string(),
             Filter::Is(IsCondition::Archived) => {
-                *has_is_filter = true;
-                conditions.push("f.archived = 1".to_string());
+                clauses.has_is_filter = true;
+                "f.archived = 1".to_string()
             }
             Filter::Is(IsCondition::All) => {
-                *has_is_filter = true;
+                clauses.has_is_filter = true;
+                continue;
             }
+            // Fragments with indexed attachment text; words in the query are
+            // matched against that text by the caller.
+            Filter::In(InScope::Files) => "EXISTS (SELECT 1 FROM attachment_files \
+                 WHERE fragment_id = f.id AND status = 'ready')"
+                .to_string(),
             Filter::Linked(id_prefix) => {
-                let prefix = id_prefix.to_uppercase();
-                conditions.push(format!(
+                let pattern = format!("{}%", escape_like(&id_prefix.to_uppercase()));
+                let p = clauses.param(param_idx, pattern);
+                // Through resolved_id: a frontmatter link may be stored as a short prefix.
+                format!(
                     "EXISTS (SELECT 1 FROM fragment_links WHERE \
-                     (source_id = f.id AND target_id LIKE ?{pi}) OR \
-                     (target_id = f.id AND source_id LIKE ?{pi}))",
-                    pi = *param_idx
-                ));
-                params.push(Box::new(format!("{}%", prefix)));
-                *param_idx += 1;
+                     (source_id = f.id AND resolved_id LIKE ?{p} ESCAPE '\\') OR \
+                     (resolved_id = f.id AND source_id LIKE ?{p} ESCAPE '\\'))"
+                )
             }
-        }
+        };
+        clauses.conditions.push(condition);
     }
     Ok(())
 }
@@ -537,103 +562,60 @@ fn build_filter_clauses(
     filters: &[Filter],
     start_param_idx: usize,
 ) -> Result<FilterClauses, ParcError> {
-    let mut conditions: Vec<String> = Vec::new();
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    let mut joins = String::new();
-    let mut param_idx: usize = start_param_idx;
-    let mut needs_tag_group_by = false;
-    let mut tag_count: usize = 0;
-    let mut has_is_filter = false;
+    let mut clauses = FilterClauses::default();
+    let mut param_idx = start_param_idx;
+    apply_filters(filters, &mut clauses, &mut param_idx)?;
+    Ok(clauses)
+}
 
-    apply_filters(
-        filters,
-        &mut conditions,
-        &mut params,
-        &mut joins,
-        &mut param_idx,
-        &mut needs_tag_group_by,
-        &mut tag_count,
-        &mut has_is_filter,
-    )?;
-
-    let _ = param_idx;
-    Ok(FilterClauses {
-        conditions,
-        params,
-        joins,
-        needs_tag_group_by,
-        has_is_filter,
-    })
+/// Words matched against attachment text, for `in:files` with words.
+fn attachment_match_condition(
+    clauses: &mut FilterClauses,
+    param_idx: &mut usize,
+    terms: &[TextTerm],
+) {
+    let p = clauses.param(param_idx, build_fts_expression(terms));
+    // Not correlated: the match runs once, not once per fragment.
+    clauses.conditions.push(format!(
+        "f.id IN (SELECT fragment_id FROM attachment_fts WHERE attachment_fts MATCH ?{p})"
+    ));
 }
 
 fn compile_query(query: &SearchQuery) -> Result<CompiledQuery, ParcError> {
-    let mut conditions: Vec<String> = Vec::new();
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    let mut joins = String::new();
+    let mut clauses = FilterClauses::default();
     let mut param_idx: usize = 1;
-    let mut needs_tag_group_by = false;
-    let mut tag_count: usize = 0;
-    let mut has_is_filter = false;
-
     let use_fts = !query.text_terms.is_empty();
 
-    // Count positive tag filters to know if we'll have extra JOINs
-    // (snippet() can't be used with additional JOINs beyond the FTS table)
-    let has_tag_joins = query
-        .filters
-        .iter()
-        .any(|f| matches!(f, Filter::Tag { negated: false, .. }));
-
-    // Base SELECT
-    let base_select = if use_fts {
-        let fts_expr = build_fts_expression(&query.text_terms);
-        conditions.push(format!("fragments_fts MATCH ?{}", param_idx));
-        params.push(Box::new(fts_expr));
-        param_idx += 1;
-        if has_tag_joins {
-            // Can't use snippet() with additional JOINs
-            "SELECT f.id, f.type, f.title, f.status, f.updated_at, NULL as snippet \
-             FROM fragments f \
-             JOIN fragments_fts ON fragments_fts.id = f.id"
-                .to_string()
-        } else {
-            "SELECT f.id, f.type, f.title, f.status, f.updated_at, snippet(fragments_fts, 2, '»', '«', '…', 20) as snippet \
-             FROM fragments f \
-             JOIN fragments_fts ON fragments_fts.id = f.id".to_string()
-        }
+    const COLUMNS: &str = "f.id, f.type, f.title, f.status, f.updated_at";
+    // Tags come with the row, as a JSON array (column 9): one query, not one
+    // more per result.
+    const MORE_COLUMNS: &str = "f.archived, f.created_at, f.extra_json, \
+         (SELECT json_group_array(tag) FROM \
+           (SELECT tag FROM fragment_tags WHERE fragment_id = f.id ORDER BY tag)) AS tags";
+    let mut sql = if use_fts && has_in_files(query) {
+        attachment_match_condition(&mut clauses, &mut param_idx, &query.text_terms);
+        format!("SELECT {COLUMNS}, NULL as snippet, {MORE_COLUMNS} FROM fragments f")
+    } else if use_fts {
+        let p = clauses.param(&mut param_idx, build_fts_expression(&query.text_terms));
+        clauses.conditions.push(format!("fragments_fts MATCH ?{p}"));
+        format!(
+            "SELECT {COLUMNS}, snippet(fragments_fts, 2, '»', '«', '…', 20) as snippet, {MORE_COLUMNS} \
+             FROM fragments f JOIN fragments_fts ON fragments_fts.id = f.id"
+        )
     } else {
-        "SELECT f.id, f.type, f.title, f.status, f.updated_at, NULL as snippet \
-         FROM fragments f"
-            .to_string()
+        format!("SELECT {COLUMNS}, NULL as snippet, {MORE_COLUMNS} FROM fragments f")
     };
 
-    apply_filters(
-        &query.filters,
-        &mut conditions,
-        &mut params,
-        &mut joins,
-        &mut param_idx,
-        &mut needs_tag_group_by,
-        &mut tag_count,
-        &mut has_is_filter,
-    )?;
+    apply_filters(&query.filters, &mut clauses, &mut param_idx)?;
 
     // By default, exclude archived fragments unless is:archived or is:all is specified
-    if !has_is_filter {
-        conditions.push("f.archived = 0".to_string());
+    if !clauses.has_is_filter {
+        clauses.conditions.push("f.archived = 0".to_string());
     }
 
-    // Build full SQL
-    let mut sql = base_select;
-    sql += &joins;
-
-    if !conditions.is_empty() {
+    if !clauses.conditions.is_empty() {
         sql += " WHERE ";
-        sql += &conditions.join(" AND ");
-    }
-
-    if needs_tag_group_by {
-        sql += " GROUP BY f.id";
+        sql += &clauses.conditions.join(" AND ");
     }
 
     sql += &format!(" ORDER BY {}", sql_order_clause(query.sort));
@@ -642,7 +624,10 @@ fn compile_query(query: &SearchQuery) -> Result<CompiledQuery, ParcError> {
         sql += &format!(" LIMIT {}", limit);
     }
 
-    Ok(CompiledQuery { sql, params })
+    Ok(CompiledQuery {
+        sql,
+        params: clauses.params,
+    })
 }
 
 fn sql_order_clause(sort: SortOrder) -> &'static str {
@@ -657,80 +642,106 @@ fn sql_order_clause(sort: SortOrder) -> &'static str {
     }
 }
 
+/// Words go to FTS5 as barewords only when they are plain words (letters, digits, `_`,
+/// optionally ending in `*` for a prefix search). Anything else, such as `half-baked`,
+/// `parc_core::ops` or a half-typed `status:`, is quoted, so FTS5 reads it as text
+/// rather than as query syntax and fails or matches a column.
 fn build_fts_expression(terms: &[TextTerm]) -> String {
+    let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
     let parts: Vec<String> = terms
         .iter()
         .map(|t| match t {
-            TextTerm::Word(w) => w.clone(),
-            TextTerm::Phrase(p) => format!("\"{}\"", p),
+            TextTerm::Word(w) => {
+                let stem = w.strip_suffix('*').unwrap_or(w);
+                let bare = !stem.is_empty()
+                    && stem
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || !c.is_ascii());
+                if bare && !matches!(stem, "AND" | "OR" | "NOT" | "NEAR") {
+                    w.clone()
+                } else {
+                    quote(w)
+                }
+            }
+            TextTerm::Phrase(p) => quote(p),
         })
         .collect();
     parts.join(" ")
 }
 
-fn apply_date_condition(
+/// The condition for a date filter. A relative date is a range of days (one
+/// day for `today`, Monday to Sunday for `this-week`): `=` is inside it, `<` is
+/// before its first day, `<=` is up to its last, `>` after its last, and `>=`
+/// from its first.
+fn date_condition(
     column: &str,
     df: &DateFilter,
-    conditions: &mut Vec<String>,
-    params: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+    clauses: &mut FilterClauses,
     param_idx: &mut usize,
-) {
-    match df {
+) -> String {
+    let sql_op = |op: &CompareOp| match op {
+        CompareOp::Eq => "=",
+        CompareOp::Lt => "<",
+        CompareOp::Gt => ">",
+        CompareOp::Lte => "<=",
+        CompareOp::Gte => ">=",
+    };
+    let (op, start, end) = match df {
+        DateFilter::Absolute { op, date } => {
+            let p = clauses.param(param_idx, date.clone());
+            return format!("{column} {} ?{p}", sql_op(op));
+        }
         DateFilter::Relative(rel) => {
             let (start, end) = resolve_relative_date(rel);
-            if start == end {
-                conditions.push(format!("{} = ?{}", column, *param_idx));
-                params.push(Box::new(start));
-                *param_idx += 1;
-            } else {
-                conditions.push(format!(
-                    "{col} >= ?{p1} AND {col} <= ?{p2}",
-                    col = column,
-                    p1 = *param_idx,
-                    p2 = *param_idx + 1,
-                ));
-                params.push(Box::new(start));
-                params.push(Box::new(end));
-                *param_idx += 2;
-            }
+            (CompareOp::Eq, start, end)
         }
         DateFilter::RelativeWithOp { op, rel } => {
             let (start, end) = resolve_relative_date(rel);
-            let boundary = match op {
-                CompareOp::Lt | CompareOp::Lte => end,
-                CompareOp::Gt | CompareOp::Gte | CompareOp::Eq => start,
-            };
-            let sql_op = match op {
-                CompareOp::Eq => "=",
-                CompareOp::Lt => "<",
-                CompareOp::Gt => ">",
-                CompareOp::Lte => "<=",
-                CompareOp::Gte => ">=",
-            };
-            conditions.push(format!("{} {} ?{}", column, sql_op, *param_idx));
-            params.push(Box::new(boundary));
-            *param_idx += 1;
+            (*op, start, end)
         }
-        DateFilter::Absolute { op, date } => {
-            let sql_op = match op {
-                CompareOp::Eq => "=",
-                CompareOp::Lt => "<",
-                CompareOp::Gt => ">",
-                CompareOp::Lte => "<=",
-                CompareOp::Gte => ">=",
-            };
-            conditions.push(format!("{} {} ?{}", column, sql_op, *param_idx));
-            params.push(Box::new(date.clone()));
-            *param_idx += 1;
+    };
+    match op {
+        CompareOp::Eq if start == end => {
+            let p = clauses.param(param_idx, start);
+            format!("{column} = ?{p}")
+        }
+        CompareOp::Eq => {
+            let p1 = clauses.param(param_idx, start);
+            let p2 = clauses.param(param_idx, end);
+            format!("{column} >= ?{p1} AND {column} <= ?{p2}")
+        }
+        CompareOp::Lt | CompareOp::Gte => {
+            let p = clauses.param(param_idx, start);
+            format!("{column} {} ?{p}", sql_op(&op))
+        }
+        CompareOp::Lte | CompareOp::Gt => {
+            let p = clauses.param(param_idx, end);
+            format!("{column} {} ?{p}", sql_op(&op))
         }
     }
 }
 
 // ── Public search function ─────────────────────────────────────────────
 
+/// A row's `extra_json` as the fields a result carries: everything but what `SearchResult` has members for.
+fn indexed_fields(extra_json: Option<String>) -> BTreeMap<String, serde_json::Value> {
+    let mut fields: BTreeMap<String, serde_json::Value> = extra_json
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    fields.remove("status");
+    fields.remove("archived");
+    fields
+}
+
 /// Execute a search query against the index.
 pub fn search(conn: &Connection, query: &SearchQuery) -> Result<Vec<SearchResult>, ParcError> {
     let compiled = compile_query(query)?;
+    let in_files = has_in_files(query);
+    let fts_expr = if in_files && !query.text_terms.is_empty() {
+        Some(build_fts_expression(&query.text_terms))
+    } else {
+        None
+    };
 
     let params_refs: Vec<&dyn rusqlite::types::ToSql> =
         compiled.params.iter().map(|p| p.as_ref()).collect();
@@ -741,29 +752,83 @@ pub fn search(conn: &Connection, query: &SearchQuery) -> Result<Vec<SearchResult
             fragment_type: row.get(1)?,
             title: row.get(2)?,
             status: row.get(3)?,
-            tags: Vec::new(),
+            tags: tags_column(row.get(9)?),
             updated_at: row.get(4)?,
+            created_at: row.get(7)?,
             snippet: row.get(5)?,
+            archived: row.get::<_, i64>(6)? != 0,
+            fields: indexed_fields(row.get(8)?),
+            file_hits: Vec::new(),
         })
     })?;
 
-    let mut results = Vec::new();
-    for row in rows {
-        let mut result = row.map_err(ParcError::Sqlite)?;
-        let tags: Vec<String> = {
-            let mut tag_stmt =
-                conn.prepare("SELECT tag FROM fragment_tags WHERE fragment_id = ?1 ORDER BY tag")?;
-            let collected: Vec<String> = tag_stmt
-                .query_map([&result.id], |row| row.get(0))?
-                .filter_map(|r| r.ok())
-                .collect();
-            collected
-        };
-        result.tags = tags;
-        results.push(result);
+    let mut results = rows.collect::<Result<Vec<_>, _>>()?;
+    if let Some(ref expr) = fts_expr {
+        let mut hits = query_file_hits(conn, expr)?;
+        for result in &mut results {
+            result.file_hits = hits.remove(&result.id).unwrap_or_default();
+        }
     }
-
     Ok(results)
+}
+
+/// The tags subquery's JSON array.
+fn tags_column(json: Option<String>) -> Vec<String> {
+    json.and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+/// The best three matching attachment parts of each fragment. One full-text
+/// query ranks every matching part (rather than one query per result, each of
+/// which ran the match over every part of every attachment); the snippet and
+/// text are then read only for the parts kept.
+fn query_file_hits(
+    conn: &Connection,
+    fts_expr: &str,
+) -> Result<std::collections::HashMap<String, Vec<FileHit>>, ParcError> {
+    let mut ranked = conn.prepare_cached(
+        "SELECT rowid, fragment_id FROM attachment_fts
+         WHERE attachment_fts MATCH ?1 ORDER BY bm25(attachment_fts)",
+    )?;
+    let mut kept: std::collections::HashMap<String, Vec<i64>> = Default::default();
+    let mut rows = ranked.query([fts_expr])?;
+    while let Some(row) = rows.next()? {
+        let these = kept.entry(row.get(1)?).or_default();
+        if these.len() < 3 {
+            these.push(row.get(0)?);
+        }
+    }
+    let mut part = conn.prepare_cached(
+        "SELECT a.filename, CAST(a.part AS INTEGER), a.text,
+                snippet(attachment_fts, 3, '»', '«', '…', 20), af.unit
+         FROM attachment_fts a
+         LEFT JOIN attachment_files af ON af.fragment_id = a.fragment_id AND af.filename = a.filename
+         WHERE attachment_fts MATCH ?1 AND a.rowid = ?2",
+    )?;
+    let mut hits = std::collections::HashMap::with_capacity(kept.len());
+    for (fragment_id, rowids) in kept {
+        let mut these = Vec::with_capacity(rowids.len());
+        for rowid in rowids {
+            let hit = part.query_row(rusqlite::params![fts_expr, rowid], |row| {
+                let part = row.get::<_, i64>(1)?.max(1) as usize;
+                let text: String = row.get(2)?;
+                let unit = row
+                    .get::<_, Option<String>>(4)?
+                    .as_deref()
+                    .and_then(crate::extract::PartUnit::parse)
+                    .unwrap_or(crate::extract::PartUnit::Page);
+                Ok(FileHit {
+                    filename: row.get(0)?,
+                    part,
+                    label: unit.format_ref(part, Some(&text)),
+                    snippet: row.get(3)?,
+                })
+            })?;
+            these.push(hit);
+        }
+        hits.insert(fragment_id, these);
+    }
+    Ok(hits)
 }
 
 // ── Fuzzy search ───────────────────────────────────────────────────────
@@ -771,16 +836,19 @@ pub fn search(conn: &Connection, query: &SearchQuery) -> Result<Vec<SearchResult
 /// Execute a fuzzy search. Structured filters are applied via SQL; bare
 /// text terms are joined into a fuzzy pattern run by [`crate::fuzzy`]; quoted
 /// phrases survive as required substrings (case-insensitive) over title or
-/// body.
+/// body. With `in:files`, the words are matched against attachment text in SQL
+/// instead, as [`search`] does, and every candidate is a hit.
 pub fn fuzzy_search(
     conn: &Connection,
     query: &SearchQuery,
 ) -> Result<Vec<crate::fuzzy::FuzzyHit>, ParcError> {
     let candidates = load_fuzzy_candidates(conn, query)?;
+    let in_files = has_in_files(query);
 
     let pattern: String = query
         .text_terms
         .iter()
+        .filter(|_| !in_files)
         .filter_map(|t| match t {
             TextTerm::Word(w) => Some(w.as_str()),
             TextTerm::Phrase(_) => None,
@@ -791,6 +859,7 @@ pub fn fuzzy_search(
     let phrases: Vec<String> = query
         .text_terms
         .iter()
+        .filter(|_| !in_files)
         .filter_map(|t| match t {
             TextTerm::Phrase(p) => Some(p.to_lowercase()),
             TextTerm::Word(_) => None,
@@ -850,20 +919,25 @@ pub fn fuzzy_search(
 }
 
 /// Load candidate fragments for fuzzy matching after applying structured
-/// filters in SQL. Bare text terms are intentionally ignored here; callers pass
-/// them to [`crate::fuzzy::FuzzyEngine`].
+/// filters in SQL. Bare text terms are ignored here, and callers pass them to
+/// [`crate::fuzzy::FuzzyEngine`], except with `in:files`, where they are
+/// matched against attachment text here.
 pub fn load_fuzzy_candidates(
     conn: &Connection,
     query: &SearchQuery,
 ) -> Result<Vec<crate::fuzzy::FuzzyItem>, ParcError> {
-    // Filter-only: ignore text_terms here; nucleo handles those.
-    let clauses = build_filter_clauses(&query.filters, 1)?;
+    let mut clauses = build_filter_clauses(&query.filters, 1)?;
+    if has_in_files(query) && !query.text_terms.is_empty() {
+        let mut param_idx = clauses.params.len() + 1;
+        attachment_match_condition(&mut clauses, &mut param_idx, &query.text_terms);
+    }
 
     let mut sql = String::from(
-        "SELECT f.id, f.type, f.title, f.status, f.priority, f.due, f.assignee, f.body, f.created_at, f.updated_at \
+        "SELECT f.id, f.type, f.title, f.status, f.priority, f.due, f.assignee, f.body, f.created_at, f.updated_at, \
+         (SELECT json_group_array(tag) FROM \
+           (SELECT tag FROM fragment_tags WHERE fragment_id = f.id ORDER BY tag)) \
          FROM fragments f",
     );
-    sql.push_str(&clauses.joins);
 
     let mut all_conditions = clauses.conditions;
     if !clauses.has_is_filter {
@@ -872,9 +946,6 @@ pub fn load_fuzzy_candidates(
     if !all_conditions.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&all_conditions.join(" AND "));
-    }
-    if clauses.needs_tag_group_by {
-        sql.push_str(" GROUP BY f.id");
     }
     sql.push_str(&format!(" ORDER BY {}", sql_order_clause(query.sort)));
 
@@ -893,22 +964,10 @@ pub fn load_fuzzy_candidates(
             body: row.get(7)?,
             created_at: row.get(8)?,
             updated_at: row.get(9)?,
-            tags: Vec::new(),
+            tags: tags_column(row.get(10)?),
         })
     })?;
-
-    let mut items = Vec::new();
-    for row in rows {
-        let mut item = row.map_err(ParcError::Sqlite)?;
-        let mut tag_stmt =
-            conn.prepare("SELECT tag FROM fragment_tags WHERE fragment_id = ?1 ORDER BY tag")?;
-        item.tags = tag_stmt
-            .query_map([&item.id], |row| row.get::<_, String>(0))?
-            .filter_map(|r| r.ok())
-            .collect();
-        items.push(item);
-    }
-    Ok(items)
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -918,7 +977,7 @@ mod tests {
     use super::*;
     use crate::fragment::{self, Fragment};
     use crate::index;
-    use chrono::Utc;
+    use chrono::{NaiveDate, Utc};
     use std::collections::BTreeMap;
 
     fn setup_test_vault() -> (tempfile::TempDir, Connection) {
@@ -1282,6 +1341,65 @@ mod tests {
     }
 
     #[test]
+    fn test_search_results_carry_type_fields() {
+        let (_tmp, conn) = setup_test_vault();
+        let mut risk = make_fragment_with(
+            "Vendor lock-in",
+            "risk",
+            Some("identified"),
+            None,
+            None,
+            vec!["infra".into()],
+            "",
+        );
+        risk.extra_fields
+            .insert("likelihood".into(), serde_json::json!("high"));
+        risk.extra_fields
+            .insert("impact".into(), serde_json::json!("medium"));
+        risk.extra_fields
+            .insert("archived".into(), serde_json::json!(false));
+        index::index_fragment(&conn, &risk, &["infra".to_string()], &[]).unwrap();
+        let todo = make_fragment_with(
+            "Ship it",
+            "todo",
+            Some("open"),
+            Some("high"),
+            Some("2026-03-01"),
+            vec![],
+            "",
+        );
+        index::index_fragment(&conn, &todo, &[], &[]).unwrap();
+
+        // Every select shape: plain filters, full-text with a snippet, and full-text with a tag join.
+        for query in ["type:risk", "vendor", "vendor #infra"] {
+            let results = search(&conn, &parse_query(query).unwrap()).unwrap();
+            assert_eq!(results.len(), 1, "{query}");
+            assert_eq!(
+                results[0].fields.get("likelihood"),
+                Some(&serde_json::json!("high"))
+            );
+            assert_eq!(
+                results[0].fields.get("impact"),
+                Some(&serde_json::json!("medium"))
+            );
+            // status and archived have their own members.
+            assert!(
+                !results[0].fields.contains_key("status")
+                    && !results[0].fields.contains_key("archived")
+            );
+        }
+        let results = search(&conn, &parse_query("type:todo").unwrap()).unwrap();
+        assert_eq!(
+            results[0].fields.get("priority"),
+            Some(&serde_json::json!("high"))
+        );
+        assert_eq!(
+            results[0].fields.get("due"),
+            Some(&serde_json::json!("2026-03-01"))
+        );
+    }
+
+    #[test]
     fn test_search_type_filter() {
         let (_tmp, conn) = setup_test_vault();
         let todo = make_todo("A todo", "open", vec![]);
@@ -1414,15 +1532,20 @@ mod tests {
     #[test]
     fn test_search_has_links() {
         let (_tmp, conn) = setup_test_vault();
-        let frag1 = make_fragment_with("With links", "note", None, None, None, vec![], "body");
         let frag2 = make_fragment_with("No links", "note", None, None, None, vec![], "body");
-        index::index_fragment(&conn, &frag1, &[], &["SOME_TARGET_ID".to_string()]).unwrap();
         index::index_fragment(&conn, &frag2, &[], &[]).unwrap();
+        let frag1 = make_fragment_with("With links", "note", None, None, None, vec![], "body");
+        index::index_fragment(&conn, &frag1, &[], std::slice::from_ref(&frag2.id)).unwrap();
+        // A link to nothing, or only to itself, isn't a link.
+        let broken = make_fragment_with("Broken link", "note", None, None, None, vec![], "body");
+        index::index_fragment(&conn, &broken, &[], &["01ZZZZZZZZ".to_string()]).unwrap();
+        let own = make_fragment_with("Links itself", "note", None, None, None, vec![], "body");
+        index::index_fragment(&conn, &own, &[], std::slice::from_ref(&own.id)).unwrap();
 
         let q = parse_query("has:links").unwrap();
         let results = search(&conn, &q).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].title, "With links");
+        let titles: Vec<&str> = results.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, vec!["With links"]);
     }
 
     #[test]
@@ -1454,7 +1577,7 @@ mod tests {
         let linker = make_fragment_with("Linker", "note", None, None, None, vec![], "body");
         let other = make_fragment_with("Other", "note", None, None, None, vec![], "body");
         index::index_fragment(&conn, &target, &[], &[]).unwrap();
-        index::index_fragment(&conn, &linker, &[], &[target.id.clone()]).unwrap();
+        index::index_fragment(&conn, &linker, &[], std::slice::from_ref(&target.id)).unwrap();
         index::index_fragment(&conn, &other, &[], &[]).unwrap();
 
         // Search for fragments linked to target's prefix
@@ -1464,6 +1587,36 @@ mod tests {
         // Should find both the linker (source) and target (target in reverse)
         let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
         assert!(ids.contains(&linker.id.as_str()));
+    }
+
+    /// `linked:` with a full ID, as the desktop's fragment graph asks, finds
+    /// links both ways when the frontmatter holds only a prefix.
+    #[test]
+    fn test_search_linked_through_a_frontmatter_prefix() {
+        let (_tmp, conn) = setup_test_vault();
+        // Fixed IDs: two minted in the same millisecond share a 10-character prefix.
+        let mut target = make_fragment_with("Target", "note", None, None, None, vec![], "body");
+        let mut linker = make_fragment_with("Linker", "note", None, None, None, vec![], "body");
+        target.id = "01KAAA0000000000000000000A".into();
+        linker.id = "01JZZZZZZZZZZZZZZZZZZZZZZZ".into();
+        index::index_fragment(&conn, &target, &[], &[]).unwrap();
+        index::index_fragment(&conn, &linker, &[], &["01kaaa0000".into()]).unwrap();
+
+        let ids = |q: &str| -> Vec<String> {
+            search(&conn, &parse_query(q).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        assert_eq!(
+            ids(&format!("linked:{}", target.id)),
+            vec![linker.id.clone()]
+        );
+        assert_eq!(
+            ids(&format!("linked:{}", linker.id)),
+            vec![target.id.clone()]
+        );
     }
 
     #[test]
@@ -1537,7 +1690,7 @@ mod tests {
     ) -> String {
         let frag = make_fragment_with(title, ftype, None, None, None, tags.clone(), body);
         let id = frag.id.clone();
-        index::index_fragment(&conn, &frag, &tags, &[]).unwrap();
+        index::index_fragment(conn, &frag, &tags, &[]).unwrap();
         id
     }
 
@@ -1654,6 +1807,29 @@ mod tests {
     }
 
     #[test]
+    fn text_with_query_syntax_is_searched_as_text() {
+        let (_tmp, conn) = setup_test_vault();
+        index_simple(&conn, "half-baked parc_core::ops idea", "note", "", vec![]);
+        for q in [
+            "half-baked",
+            "parc_core::ops",
+            "status:",
+            "idea status:",
+            "say \"hi\"",
+            "NOT",
+            "ide*",
+        ] {
+            let query = parse_query(q).unwrap();
+            let found = search(&conn, &query);
+            assert!(found.is_ok(), "{:?} failed: {:?}", q, found.err());
+        }
+        let hits = search(&conn, &parse_query("half-baked").unwrap()).unwrap();
+        assert_eq!(hits.len(), 1);
+        let hits = search(&conn, &parse_query("ide*").unwrap()).unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
     fn fuzzy_search_excludes_archived_by_default() {
         let (_tmp, conn) = setup_test_vault();
         // Insert an archived fragment manually
@@ -1669,5 +1845,168 @@ mod tests {
         let q = parse_query("findme is:all").unwrap();
         let hits = fuzzy_search(&conn, &q).unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    fn titles(conn: &Connection, query: &str) -> Vec<String> {
+        let mut titles: Vec<String> = search(conn, &parse_query(query).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    fn index_plain(conn: &Connection, frag: &Fragment) {
+        index::index_fragment(conn, frag, &frag.tags, &[]).unwrap();
+    }
+
+    #[test]
+    fn relative_date_comparisons_treat_the_range_as_a_whole() {
+        let (_tmp, conn) = setup_test_vault();
+        let (monday, sunday) = date::resolve_relative_date_to_range(&RelativeDate::ThisWeek);
+        let day = |s: &str, days: i64| {
+            (NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap() + chrono::Duration::days(days))
+                .format("%Y-%m-%d")
+                .to_string()
+        };
+        for (title, due) in [
+            ("before", day(&monday, -1)),
+            ("monday", monday.clone()),
+            ("sunday", sunday.clone()),
+            ("after", day(&sunday, 1)),
+        ] {
+            let frag =
+                make_fragment_with(title, "todo", Some("open"), None, Some(&due), vec![], "");
+            index_plain(&conn, &frag);
+        }
+
+        assert_eq!(titles(&conn, "due:<this-week"), vec!["before"]);
+        assert_eq!(
+            titles(&conn, "due:<=this-week"),
+            vec!["before", "monday", "sunday"]
+        );
+        assert_eq!(titles(&conn, "due:>this-week"), vec!["after"]);
+        assert_eq!(
+            titles(&conn, "due:>=this-week"),
+            vec!["after", "monday", "sunday"]
+        );
+        assert_eq!(titles(&conn, "due:this-week"), vec!["monday", "sunday"]);
+    }
+
+    #[test]
+    fn negated_filters_keep_fragments_without_the_field() {
+        let (_tmp, conn) = setup_test_vault();
+        let plain = make_fragment_with("plain note", "note", None, None, None, vec![], "");
+        let done = make_fragment_with(
+            "done todo",
+            "todo",
+            Some("done"),
+            Some("high"),
+            None,
+            vec![],
+            "",
+        );
+        let mut by_alice = make_fragment_with(
+            "alice todo",
+            "todo",
+            Some("open"),
+            Some("low"),
+            None,
+            vec![],
+            "",
+        );
+        by_alice.created_by = Some("alice".to_string());
+        for frag in [&plain, &done, &by_alice] {
+            index_plain(&conn, frag);
+        }
+
+        assert_eq!(
+            titles(&conn, "status:!done"),
+            vec!["alice todo", "plain note"]
+        );
+        assert_eq!(titles(&conn, "has:status status:!done"), vec!["alice todo"]);
+        assert_eq!(
+            titles(&conn, "priority:!high"),
+            vec!["alice todo", "plain note"]
+        );
+        assert_eq!(titles(&conn, "by:!alice"), vec!["done todo", "plain note"]);
+        // Nothing is above critical, so everything is "not above critical".
+        assert_eq!(
+            titles(&conn, "priority:!>critical"),
+            vec!["alice todo", "done todo", "plain note"]
+        );
+        assert!(titles(&conn, "priority:>critical").is_empty());
+    }
+
+    #[test]
+    fn full_text_snippet_survives_a_tag_filter() {
+        let (_tmp, conn) = setup_test_vault();
+        let frag = make_fragment_with(
+            "Ferry",
+            "note",
+            None,
+            None,
+            None,
+            vec!["travel".to_string()],
+            "The morning ferry leaves at seven.",
+        );
+        index_plain(&conn, &frag);
+
+        let results = search(&conn, &parse_query("ferry #travel").unwrap()).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].tags, vec!["travel"]);
+        let snippet = results[0].snippet.as_deref().unwrap_or_default();
+        assert!(snippet.contains("»ferry«"), "snippet: {snippet:?}");
+    }
+
+    #[test]
+    fn linked_prefix_is_not_a_like_pattern() {
+        let (_tmp, conn) = setup_test_vault();
+        let target = make_fragment_with("target", "note", None, None, None, vec![], "");
+        index_plain(&conn, &target);
+        let source = make_fragment_with("source", "note", None, None, None, vec![], "");
+        index::index_fragment(&conn, &source, &[], std::slice::from_ref(&target.id)).unwrap();
+
+        assert_eq!(
+            titles(&conn, &format!("linked:{}", target.id)),
+            vec!["source"]
+        );
+        assert!(titles(&conn, "linked:%").is_empty());
+        assert!(titles(&conn, "linked:_").is_empty());
+    }
+
+    #[test]
+    fn fuzzy_search_in_files_matches_attachment_text() {
+        let (_tmp, conn) = setup_test_vault();
+        let with_file = make_fragment_with("Report", "note", None, None, None, vec![], "My notes.");
+        let without = make_fragment_with("Turbine notes", "note", None, None, None, vec![], "");
+        index_plain(&conn, &with_file);
+        index_plain(&conn, &without);
+        conn.execute(
+            "INSERT INTO attachment_files (fragment_id, filename, size, mtime_ns, status)
+             VALUES (?1, 'report.pdf', 1, 1, 'ready')",
+            [&with_file.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO attachment_fts (fragment_id, filename, part, text)
+             VALUES (?1, 'report.pdf', 1, 'Wind turbine maintenance schedule')",
+            [&with_file.id],
+        )
+        .unwrap();
+
+        let fuzzy = |q: &str| -> Vec<String> {
+            fuzzy_search(&conn, &parse_query(q).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|h| h.item.title)
+                .collect()
+        };
+        // The word is in the PDF, not the title or body; "Turbine notes" has no file.
+        assert_eq!(fuzzy("turbine in:files"), vec!["Report"]);
+        assert_eq!(fuzzy("in:files"), vec!["Report"]);
+        assert!(fuzzy("ferry in:files").is_empty());
+        assert_eq!(titles(&conn, "turbine in:files"), vec!["Report"]);
     }
 }

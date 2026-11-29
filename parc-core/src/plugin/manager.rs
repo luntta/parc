@@ -5,7 +5,7 @@ use crate::error::ParcError;
 use crate::fragment::Fragment;
 use crate::hook::HookEvent;
 
-use super::discover_plugins;
+use super::discover_plugins_with_warnings;
 use super::runtime::{PluginInstance, ValidationResult, WasmRuntime};
 
 /// Describes a command provided by a plugin.
@@ -20,33 +20,39 @@ pub struct PluginCommand {
 pub struct PluginManager {
     pub plugins: Vec<PluginInstance>,
     runtime: WasmRuntime,
+    /// Plugins skipped while loading, and why. See [`Self::take_warnings`].
+    warnings: Vec<String>,
 }
 
 impl PluginManager {
     /// Discover and load all plugins from the vault's plugins/ directory.
     /// Plugins that fail to load are skipped with a warning.
     pub fn load_all(vault: &Path, config: &Config) -> Result<Self, ParcError> {
+        if !crate::trust::approved(vault) {
+            return Self::empty();
+        }
         let runtime = WasmRuntime::new()?;
-        let discovered = discover_plugins(vault)?;
+        let mut warnings = Vec::new();
+        let discovered = discover_plugins_with_warnings(vault, &mut warnings)?;
         let mut plugins = Vec::new();
 
         for disc in discovered {
             if !disc.wasm_path.exists() {
-                eprintln!(
-                    "Warning: plugin '{}' wasm not found at {}",
+                warnings.push(format!(
+                    "plugin '{}' wasm not found at {}",
                     disc.manifest.plugin.name,
                     disc.wasm_path.display()
-                );
+                ));
                 continue;
             }
 
             let wasm_bytes = match std::fs::read(&disc.wasm_path) {
                 Ok(b) => b,
                 Err(e) => {
-                    eprintln!(
-                        "Warning: failed to read plugin '{}' wasm: {}",
+                    warnings.push(format!(
+                        "failed to read plugin '{}' wasm: {}",
                         disc.manifest.plugin.name, e
-                    );
+                    ));
                     continue;
                 }
             };
@@ -56,15 +62,19 @@ impl PluginManager {
             match runtime.load_plugin(disc.manifest.clone(), &wasm_bytes, vault, &config_json) {
                 Ok(instance) => plugins.push(instance),
                 Err(e) => {
-                    eprintln!(
-                        "Warning: failed to load plugin '{}': {}",
+                    warnings.push(format!(
+                        "failed to load plugin '{}': {}",
                         disc.manifest.plugin.name, e
-                    );
+                    ));
                 }
             }
         }
 
-        Ok(PluginManager { plugins, runtime })
+        Ok(PluginManager {
+            plugins,
+            runtime,
+            warnings,
+        })
     }
 
     /// Create an empty plugin manager (no plugins loaded).
@@ -72,7 +82,18 @@ impl PluginManager {
         Ok(PluginManager {
             plugins: Vec::new(),
             runtime: WasmRuntime::new()?,
+            warnings: Vec::new(),
         })
+    }
+
+    /// Plugins skipped while loading, and lines plugins have logged, since the
+    /// last call: parc-core prints nothing, so the frontend shows these.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        let mut warnings = std::mem::take(&mut self.warnings);
+        for plugin in &mut self.plugins {
+            warnings.append(&mut plugin.store.data_mut().logs);
+        }
+        warnings
     }
 
     /// Dispatch a pre-hook event. Plugins with matching hook capabilities

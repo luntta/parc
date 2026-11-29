@@ -5,9 +5,9 @@ use serde_json::Value;
 
 use parc_core::fragment;
 use parc_core::history as hist;
-use parc_core::index;
 
 use crate::jsonrpc::RpcError;
+use crate::methods::write;
 use crate::router::{extract_params, map_parc_error};
 
 #[derive(Deserialize)]
@@ -43,16 +43,8 @@ pub fn get(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let p: GetParams = extract_params(params)?;
     let full_id = fragment::resolve_id(vault, &p.id).map_err(map_parc_error)?;
     let frag = hist::read_version(vault, &full_id, &p.timestamp).map_err(map_parc_error)?;
-
-    Ok(serde_json::json!({
-        "id": frag.id,
-        "type": frag.fragment_type,
-        "title": frag.title,
-        "tags": frag.tags,
-        "body": frag.body,
-        "created_at": frag.created_at.to_rfc3339(),
-        "updated_at": frag.updated_at.to_rfc3339(),
-    }))
+    // The same shape as fragment.get, schema fields included, so versions can be compared field by field.
+    Ok(crate::methods::fragment::fragment_to_json(&frag))
 }
 
 #[derive(Deserialize)]
@@ -64,15 +56,15 @@ pub struct RestoreParams {
 pub fn restore(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let p: RestoreParams = extract_params(params)?;
     let full_id = fragment::resolve_id(vault, &p.id).map_err(map_parc_error)?;
-    let frag = hist::restore_version(vault, &full_id, &p.timestamp).map_err(map_parc_error)?;
-
-    let conn = index::open_index(vault).map_err(map_parc_error)?;
-    index::index_fragment_auto(&conn, &frag, vault).map_err(map_parc_error)?;
-
-    Ok(serde_json::json!({
+    let mut writer = write::writer(vault);
+    let frag = writer
+        .restore_version(&full_id, &p.timestamp)
+        .map_err(map_parc_error)?;
+    let result = serde_json::json!({
         "id": frag.id,
         "type": frag.fragment_type,
         "title": frag.title,
         "restored_from": p.timestamp,
-    }))
+    });
+    Ok(write::with_warnings(result, &mut writer))
 }

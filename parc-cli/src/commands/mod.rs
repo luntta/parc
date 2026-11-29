@@ -10,7 +10,9 @@ pub mod edit;
 pub mod export;
 pub mod git_hooks;
 pub mod history;
+pub mod home;
 pub mod import;
+pub mod inbox;
 pub mod init;
 pub mod link;
 pub mod list;
@@ -18,6 +20,7 @@ pub mod new;
 pub mod plugin;
 pub mod promote;
 pub mod random;
+pub mod recall;
 pub mod reindex;
 pub mod resurfacing;
 pub mod review;
@@ -30,6 +33,9 @@ pub mod stale;
 pub mod tags;
 pub mod today;
 pub mod trash;
+// The TUI is in maintenance mode (decision 01M8H1BN8T): no cleanups, so
+// Clippy's suggestions for it are switched off rather than followed.
+#[allow(clippy::all)]
 pub mod tui;
 pub mod types;
 pub mod unlink;

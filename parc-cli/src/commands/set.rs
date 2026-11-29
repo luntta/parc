@@ -1,13 +1,15 @@
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
+use parc_core::display::short_id;
 use parc_core::fragment::read_fragment;
-use parc_core::schema::load_schemas;
+use parc_core::schema::{load_schemas, FieldType};
 use serde_json::Value;
 
 use crate::hooks::{cli_writer, report_warnings};
 
 pub fn run(vault: &Path, id: &str, field: &str, value: &str, json: bool) -> Result<()> {
+    let id_len = parc_core::config::load_config(vault)?.id_display_length;
     let schemas = load_schemas(vault)?;
     let mut fragment = read_fragment(vault, id)?;
 
@@ -20,12 +22,10 @@ pub fn run(vault: &Path, id: &str, field: &str, value: &str, json: bool) -> Resu
             fragment.fragment_type = value.to_string();
         }
         _ => {
-            // Check if it's a known schema field
             let schema = schemas.resolve(&fragment.fragment_type);
-            if let Some(s) = &schema {
-                let known = s.fields.iter().any(|f| f.name == field);
-                if !known {
-                    bail!(
+            if let Some(s) = schema {
+                if !s.fields.iter().any(|f| f.name == field) {
+                    return Err(parc_core::ParcError::ValidationError(format!(
                         "unknown field '{}' for type '{}'. Known fields: title, type, {}",
                         field,
                         fragment.fragment_type,
@@ -34,17 +34,29 @@ pub fn run(vault: &Path, id: &str, field: &str, value: &str, json: bool) -> Resu
                             .map(|f| f.name.as_str())
                             .collect::<Vec<_>>()
                             .join(", ")
-                    );
+                    ))
+                    .into());
                 }
             }
-            let final_value = if field == "due" {
-                parc_core::date::resolve_due_date(value)?
+            let list = schema
+                .and_then(|s| s.fields.iter().find(|f| f.name == field))
+                .is_some_and(|f| f.field_type == FieldType::ListOfStrings);
+            // From the command line: "" removes the field; a list is comma-separated.
+            let given = if value.is_empty() {
+                Value::Null
+            } else if list {
+                Value::Array(
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty())
+                        .map(|item| Value::String(item.to_string()))
+                        .collect(),
+                )
             } else {
-                value.to_string()
+                Value::String(value.to_string())
             };
-            fragment
-                .extra_fields
-                .insert(field.to_string(), Value::String(final_value));
+            parc_core::fragment::apply_field(&mut fragment, schema, field, given)?;
         }
     }
 
@@ -63,7 +75,7 @@ pub fn run(vault: &Path, id: &str, field: &str, value: &str, json: bool) -> Resu
     } else {
         println!(
             "Updated {} field '{}' to '{}'",
-            &fragment.id[..8],
+            short_id(&fragment.id, id_len),
             field,
             value
         );

@@ -40,6 +40,12 @@ pub enum DoctorFinding {
         plugin_name: String,
         detail: String,
     },
+    /// A file in `fragments/` that can't be read as a fragment, so it is not
+    /// in the index and no other check sees it.
+    UnreadableFragment {
+        file_name: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug)]
@@ -54,23 +60,45 @@ impl DoctorReport {
     }
 }
 
+/// How many of `sorted_ids` start with `prefix` (case-insensitive), found by
+/// binary search rather than a scan: 0, 1, or 2 for "several".
+fn ids_with_prefix<'a>(sorted_ids: &'a [String], prefix: &str) -> (usize, Option<&'a String>) {
+    let upper = prefix.to_uppercase();
+    let from = sorted_ids.partition_point(|id| id.as_str() < upper.as_str());
+    let mut matching = sorted_ids[from..]
+        .iter()
+        .take_while(|id| id.starts_with(&upper));
+    let first = matching.next();
+    (first.map_or(0, |_| 1 + matching.take(1).count()), first)
+}
+
+/// The fragments' IDs and titles, for resolving body wiki-links in one pass
+/// (a binary search per link, not a scan of every fragment).
+fn resolver(fragments: &[Fragment]) -> link::LinkResolver {
+    link::LinkResolver::new(fragments.iter().map(|fragment| link::FragmentRef {
+        id: fragment.id.clone(),
+        title: fragment.title.clone(),
+    }))
+}
+
+/// `ids`, sorted for [`ids_with_prefix`].
+fn sorted(ids: &[String]) -> Vec<String> {
+    let mut ids = ids.to_vec();
+    ids.sort();
+    ids
+}
+
 /// Check for broken links: frontmatter links and body wiki-links
 /// that reference non-existent fragment IDs.
 pub fn check_broken_links(fragments: &[Fragment], all_ids: &[String]) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
-    let candidates: Vec<link::FragmentRef> = fragments
-        .iter()
-        .map(|fragment| link::FragmentRef {
-            id: fragment.id.clone(),
-            title: fragment.title.clone(),
-        })
-        .collect();
+    let resolver = resolver(fragments);
+    let all_ids = sorted(all_ids);
 
     for frag in fragments {
         // Check frontmatter links
         for link_id in &frag.links {
-            let upper = link_id.to_uppercase();
-            let found = all_ids.iter().any(|id| id.starts_with(&upper));
+            let found = ids_with_prefix(&all_ids, link_id).0 > 0;
             if !found {
                 findings.push(DoctorFinding::BrokenLink {
                     source_id: frag.id.clone(),
@@ -83,7 +111,7 @@ pub fn check_broken_links(fragments: &[Fragment], all_ids: &[String]) -> Vec<Doc
         // Check body wiki-links
         let wiki_links = link::parse_wiki_links(&frag.body);
         for wl in &wiki_links {
-            match link::resolve_link_target(&wl.target, &candidates) {
+            match resolver.resolve(&wl.target) {
                 link::ResolveOutcome::Unique(_) => {}
                 link::ResolveOutcome::Ambiguous(matches) => {
                     findings.push(DoctorFinding::AmbiguousLink {
@@ -111,33 +139,22 @@ pub fn check_orphans(fragments: &[Fragment], all_ids: &[String]) -> Vec<DoctorFi
 
     // Build set of all IDs that participate in any link relationship
     let mut linked_ids = HashSet::new();
-    let candidates: Vec<link::FragmentRef> = fragments
-        .iter()
-        .map(|fragment| link::FragmentRef {
-            id: fragment.id.clone(),
-            title: fragment.title.clone(),
-        })
-        .collect();
+    let resolver = resolver(fragments);
+    let all_ids = sorted(all_ids);
 
     for frag in fragments {
         // Outbound frontmatter links
         for link_id in &frag.links {
-            let upper = link_id.to_uppercase();
-            // Resolve prefix
-            let matches: Vec<&String> =
-                all_ids.iter().filter(|id| id.starts_with(&upper)).collect();
-            if matches.len() == 1 {
+            if let (1, Some(target)) = ids_with_prefix(&all_ids, link_id) {
                 linked_ids.insert(frag.id.clone());
-                linked_ids.insert(matches[0].clone());
+                linked_ids.insert(target.clone());
             }
         }
 
         // Outbound body wiki-links
         let wiki_links = link::parse_wiki_links(&frag.body);
         for wl in &wiki_links {
-            if let link::ResolveOutcome::Unique(target_id) =
-                link::resolve_link_target(&wl.target, &candidates)
-            {
+            if let link::ResolveOutcome::Unique(target_id) = resolver.resolve(&wl.target) {
                 linked_ids.insert(frag.id.clone());
                 linked_ids.insert(target_id);
             }
@@ -181,8 +198,26 @@ pub fn check_attachments(vault: &Path, fragments: &[Fragment]) -> Vec<DoctorFind
     let mut findings = Vec::new();
     let mut referenced_dirs = HashSet::new();
 
+    // A symlinked attachments/ folder leads outside the vault; nothing in parc follows it.
+    if let Err(err) = crate::secure_fs::real_dir(vault, &["attachments"]) {
+        findings.push(DoctorFinding::AttachmentMismatch {
+            fragment_id: String::new(),
+            detail: format!("{err}; parc won't read or write attachments there"),
+        });
+        return findings;
+    }
+
     for frag in fragments {
-        let attach_dir = vault.join("attachments").join(&frag.id);
+        let attach_dir = match attachment::attachment_dir(vault, &frag.id) {
+            Ok(dir) => dir,
+            Err(err) => {
+                findings.push(DoctorFinding::AttachmentMismatch {
+                    fragment_id: frag.id.clone(),
+                    detail: format!("{err}; parc won't read or write attachments there"),
+                });
+                continue;
+            }
+        };
 
         // Check frontmatter attachments have corresponding files
         for filename in &frag.attachments {
@@ -219,6 +254,9 @@ pub fn check_attachments(vault: &Path, fragments: &[Fragment]) -> Vec<DoctorFind
             if let Ok(entries) = std::fs::read_dir(&attach_dir) {
                 for entry in entries.flatten() {
                     if let Some(name) = entry.path().file_name().and_then(|n| n.to_str()) {
+                        if name == attachment::TEXT_SIDECAR_DIR {
+                            continue;
+                        }
                         if !frag.attachments.contains(&name.to_string()) {
                             findings.push(DoctorFinding::AttachmentMismatch {
                                 fragment_id: frag.id.clone(),
@@ -235,14 +273,22 @@ pub fn check_attachments(vault: &Path, fragments: &[Fragment]) -> Vec<DoctorFind
     }
 
     // Check for attachment directories belonging to non-existent fragments
+    // (trashed fragments keep their attachments until purged, so restore works).
     let fragment_ids: HashSet<&str> = fragments.iter().map(|f| f.id.as_str()).collect();
-    let attachments_dir = vault.join("attachments");
+    let trash_dir = crate::secure_fs::real_dir(vault, &["trash"]).ok();
+    let Ok(attachments_dir) = crate::secure_fs::real_dir(vault, &["attachments"]) else {
+        return findings;
+    };
     if attachments_dir.is_dir() {
         if let Ok(entries) = std::fs::read_dir(&attachments_dir) {
             for entry in entries.flatten() {
-                if entry.path().is_dir() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
                     if let Some(dir_name) = entry.file_name().to_str() {
-                        if !fragment_ids.contains(dir_name) {
+                        let in_trash = trash_dir.as_ref().is_some_and(|d| {
+                            std::fs::symlink_metadata(d.join(format!("{dir_name}.md")))
+                                .is_ok_and(|m| m.is_file())
+                        });
+                        if !fragment_ids.contains(dir_name) && !in_trash {
                             findings.push(DoctorFinding::AttachmentMismatch {
                                 fragment_id: dir_name.to_string(),
                                 detail: "attachment directory exists but fragment not found"
@@ -275,9 +321,9 @@ fn dir_size(path: &Path) -> u64 {
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 total += dir_size(&path);
-            } else if let Ok(meta) = entry.metadata() {
+            } else if let Ok(meta) = std::fs::symlink_metadata(&path) {
                 total += meta.len();
             }
         }
@@ -288,7 +334,9 @@ fn dir_size(path: &Path) -> u64 {
 /// Check plugin manifests for issues.
 pub fn check_plugins(vault: &Path) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
-    let plugins_dir = vault.join("plugins");
+    let Ok(plugins_dir) = crate::secure_fs::real_dir(vault, &["plugins"]) else {
+        return findings;
+    };
 
     let entries = match std::fs::read_dir(&plugins_dir) {
         Ok(entries) => entries,
@@ -348,22 +396,32 @@ pub fn check_plugins(vault: &Path) -> Vec<DoctorFinding> {
 
 /// Run all checks and return a combined report.
 pub fn run_doctor(vault: &Path) -> Result<DoctorReport, ParcError> {
-    let all_ids = fragment::list_fragment_ids(vault)?;
+    // Every .md file, so a copy such as `<id>.sync-conflict-….md` is reported.
+    let all_ids = fragment::list_fragment_file_stems(vault)?;
     let schemas = load_schemas(vault)?;
 
-    // Load all fragments
+    // Load all fragments; report the ones that can't be loaded.
     let mut fragments = Vec::new();
+    let mut findings = Vec::new();
     for id in &all_ids {
-        let path = vault.join("fragments").join(format!("{}.md", id));
-        let content = std::fs::read_to_string(&path)?;
-        match fragment::parse_fragment(&content) {
-            Ok(frag) => fragments.push(frag),
-            Err(_) => continue,
-        }
+        let path = crate::secure_fs::real_dir(vault, &["fragments"])?.join(format!("{}.md", id));
+        let reason = match crate::secure_fs::read_regular(&path) {
+            Ok(bytes) => match fragment::parse_fragment_file(id, &bytes) {
+                Ok(frag) => {
+                    fragments.push(frag);
+                    continue;
+                }
+                Err(e) => e.to_string(),
+            },
+            Err(e) => format!("could not read the file: {}", e),
+        };
+        findings.push(DoctorFinding::UnreadableFragment {
+            file_name: format!("{}.md", id),
+            reason,
+        });
     }
 
     let fragments_checked = fragments.len();
-    let mut findings = Vec::new();
 
     findings.extend(check_broken_links(&fragments, &all_ids));
     findings.extend(check_schema_violations(&fragments, &schemas));
@@ -514,5 +572,42 @@ mod tests {
             .filter(|f| !matches!(f, DoctorFinding::OrphanFragment { .. }))
             .collect();
         assert!(non_orphan_findings.is_empty());
+    }
+
+    #[test]
+    fn test_run_doctor_reports_unreadable_fragments() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let vault = tmp.path().join(".parc");
+        crate::vault::init_vault(&vault).unwrap();
+
+        let good = make_fragment("Good", "Body");
+        fragment::create_fragment(&vault, &good).unwrap();
+        let broken = new_id();
+        std::fs::write(
+            vault.join("fragments").join(format!("{}.md", broken)),
+            "no frontmatter",
+        )
+        .unwrap();
+        let not_utf8 = new_id();
+        std::fs::write(
+            vault.join("fragments").join(format!("{}.md", not_utf8)),
+            [0xff, 0xfe],
+        )
+        .unwrap();
+
+        let report = run_doctor(&vault).unwrap();
+        assert_eq!(report.fragments_checked, 1);
+        let mut unreadable: Vec<&str> = report
+            .findings
+            .iter()
+            .filter_map(|f| match f {
+                DoctorFinding::UnreadableFragment { file_name, .. } => Some(file_name.as_str()),
+                _ => None,
+            })
+            .collect();
+        unreadable.sort();
+        let mut expected = vec![format!("{}.md", broken), format!("{}.md", not_utf8)];
+        expected.sort();
+        assert_eq!(unreadable, expected);
     }
 }

@@ -84,7 +84,7 @@ parc show 01JQ7V
 | **risk** | `r` | `status` (identified/mitigating/accepted/resolved), `likelihood`, `impact`, `mitigation` |
 | **idea** | `i` | `status` (raw/exploring/promoted/parked/discarded) |
 
-Define custom types by dropping a YAML schema into your vault:
+Each vault keeps its own copy of these schemas, so it can change them, turn types off, or add its own. `parc init` asks which types to turn on (`-y` keeps them all); the desktop app's Vault settings edit them later. Define custom types by dropping a YAML schema into your vault:
 
 ```bash
 parc schema add my-type.yml
@@ -180,6 +180,9 @@ Type aliases work everywhere — `parc n` is `parc new note`, `parc t` is `parc 
 
 ```bash
 parc search <query> [--sort order] [--limit N]
+parc recall <id>                       # Related fragments, however old
+parc recall --text "draft text"        # Related to text not saved yet (- for stdin)
+                                       # With the meaning model: also in other words or languages
 ```
 
 ### Links
@@ -246,7 +249,8 @@ parc import fragments.json [--dry-run]
 ### Vault management
 
 ```bash
-parc init                # Local vault in .parc/
+parc init                # Local vault in .parc/ (asks which types to turn on)
+parc init -y             # The same, with every default
 parc init --global       # Global vault in ~/.parc/
 parc --global n "Personal note" # Use ~/.parc/ inside a local vault
 parc vault               # Show active vault
@@ -282,6 +286,17 @@ echo '{"jsonrpc":"2.0","id":1,"method":"fragment.create","params":{"type":"todo"
 20 methods covering the full core API: `fragment.{create,get,update,delete,list,search}`, `fragment.{link,unlink,backlinks}`, `fragment.{attach,detach,attachments}`, `vault.{info,reindex,doctor}`, `schema.{list,get}`, `tags.list`, `history.{list,get,restore}`.
 
 See the [JSON-RPC reference](https://luntta.github.io/parc/json-rpc/) for the full method reference with examples and integration snippets for Node.js and Python.
+
+### MCP server for agents
+
+`parc mcp` serves the vault over the [Model Context Protocol](https://modelcontextprotocol.io), so Claude Code, Codex and other MCP clients can search it, read fragments, and record notes, todos, decisions, risks and ideas. Writes go through the same validation, hooks and history as the CLI.
+
+```bash
+claude mcp add parc -- parc mcp      # Claude Code, using this project's vault
+parc mcp --read-only                 # search and read only
+```
+
+Tools: `search`, `recall`, `get_fragment`, `list_types`, `list_tags`, `create_fragment`, `update_fragment` (with `append` and `expected_revision`), `link_fragments`. See the [MCP reference](https://luntta.github.io/parc/mcp/).
 
 ### Plugins
 
@@ -323,13 +338,12 @@ Requires the `wasm-plugins` feature. Plugins are compiled to `wasm32-unknown-unk
 ### Maintenance
 
 ```bash
-parc reindex             # Rebuild index from files
+parc reindex             # Rebuild the index from scratch (rarely needed)
 parc doctor              # Check vault health
-parc git-hooks install   # Add post-merge reindex hook
-parc types               # List registered types
+parc git-hooks install   # Add post-merge reindex hook (optional)
+parc types               # List types: alias, on/off/default, fields
 parc version             # Print installed version
 parc update check        # Check latest GitHub release
-parc schema show <type>  # Print schema definition
 parc schema add <file>   # Register a custom type
 parc completions <shell> # bash, zsh, fish, elvish
 ```
@@ -387,22 +401,22 @@ plugins:                 # Per-plugin configuration (passed to plugin init)
 parc is single-user by design, but vaults are git-friendly:
 
 - One file per fragment with a ULID filename — no merge conflicts on creation
-- `parc git-hooks install` adds a post-merge hook that runs `parc reindex` automatically
-- The index (`index.db`) and `trash/` are gitignored — they rebuild from source files
+- The index (`index.db`) and `trash/` are gitignored — the index rebuilds from the source files
+- Nothing to run after a pull: the next parc command picks up the changed files
 
-```bash
-# After pulling changes from a collaborator
-parc reindex
-```
+Files that can't be read as fragments (an unresolved merge conflict, a sync tool's `<id>.sync-conflict-….md` copy) are left out of the index; the CLI warns about each one once, and `parc doctor` lists them.
+
+## Desktop capture prototype
+
+[`parc-desktop/`](parc-desktop/README.md) is an Electron workspace for Linux and macOS. Browse opened vaults, search and follow fragment links, edit Markdown in place, or dictate a capture with a local whisper.cpp model. See the desktop README for development setup.
 
 ## Terminal UI
 
-Bare `parc` opens a keyboard-driven terminal UI when stdout is a TTY. In pipes and scripts it falls back to the plain `parc today` digest.
+`parc tui` opens a keyboard-driven terminal UI. It is in maintenance mode: it still works, but gets no new features, and the [desktop app](parc-desktop/README.md) is where new work goes.
 
 ```bash
-parc          # TUI in a terminal, today digest when piped
-parc tui      # force the TUI
-parc --no-tui # force plain today output
+parc          # the today digest; in a terminal, also the inbox count and a few commands to start from
+parc tui      # the terminal UI
 ```
 
 The TUI provides tabbed Today, List, Stale, Due, Review, and Search views with arrow-key navigation, a two-pane universal launcher (`/`) for fragments/commands/views, a markdown-rendered detail pane that auto-appends a `## Backlinks` section, and inline actions for editing (`e`), toggling todo status (`t`), archiving (`a`), deleting (`d`), promoting (`p`), and yanking the ID to the clipboard (`y`). Inside the detail pane, `f` follows a `[[wiki-link]]` and `x` toggles a `[ ]` / `[x]` checkbox via a vimium-style letter overlay; `Ctrl-O` / `Ctrl-I` walk back and forward through followed links. Press `?` inside the TUI for the full keymap.
@@ -415,10 +429,10 @@ Library-first: `parc-core` is a pure library crate with no terminal I/O. The CLI
 parc/
 ├── parc-core/     # Library — no println!, no TTY, returns Result<T, ParcError>
 ├── parc-cli/      # CLI binary — terminal formatting, $EDITOR, clap
-└── parc-server/   # JSON-RPC 2.0 server (stdio / Unix socket)
+└── parc-server/   # JSON-RPC 2.0 server (stdio / Unix socket) and MCP server
 ```
 
-Files are the source of truth. The SQLite index is derived and fully rebuildable from the Markdown files at any time with `parc reindex`.
+Files are the source of truth. The SQLite index is a cache of them: every open brings it up to date, re-reading only the files whose size or modification time changed, so edits from an editor, a script or `git pull` show up on the next command. An index from another parc version, or a damaged one, is rebuilt automatically; `parc reindex` rebuilds it from scratch on demand.
 
 The WASM plugin system is gated behind the `wasm-plugins` cargo feature — default builds have zero wasmtime overhead. Plugin manifest types and `parc plugin list/info` work without the feature; only runtime loading and execution require it.
 
@@ -438,4 +452,14 @@ The `Release` GitHub Actions workflow uses `dist` to build `parc` and `parc-serv
 
 ## License
 
-MIT
+[O’Saasy License Agreement](LICENSE)
+
+### Trusting vault automation
+
+A vault cannot enable its own scripts or WASM plugins, or choose its server
+transport/socket. Review `.parc/config.yml`, `hooks/` and `plugins/` before
+running `parc vault trust`. Approval is kept separately in `~/.parc-trust/`
+and applies only at the reviewed path. Moving the vault or changing those files
+requires a fresh approval. Use `parc vault untrust` to revoke it. Ordinary
+fragment edits do not invalidate approval. Without approval the configured
+hooks and plugins are inactive and the server defaults to stdio.

@@ -20,7 +20,7 @@ A three-section digest for "what should I look at right now":
 2. **Due today / overdue** — open todos due on or before today
 3. **Open & high priority** — open todos with priority `high` or `critical`
 
-Bare `parc` in a TTY opens the [TUI]({{ '/cli/tui/' | url }}); when piped or redirected, bare `parc` falls back to `parc today`, which means the digest is a good fit for shell startup files or scripts.
+Bare `parc` prints this digest too. In a terminal it adds a line for sources waiting in the inbox and a few commands to start from; piped or redirected, it prints the digest alone, so it fits shell startup files and scripts.
 
 ```bash
 parc today

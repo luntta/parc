@@ -3,7 +3,7 @@ name = "parc-server"
 version = "0.4.0"
 edition = "2021"
 description = "JSON-RPC server for parc, a local-first personal archive"
-license = "MIT"
+license-file.workspace = true
 repository = "https://github.com/luntta/parc"
 
 [lib]
@@ -16,12 +16,13 @@ path = "src/main.rs"
 
 [dependencies]
 parc-core = { path = "../parc-core" }
-tokio = { version = "1", features = ["rt", "io-util", "io-std", "net", "signal", "macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["rt", "io-util", "io-std", "net", "signal", "macros", "rt-multi-thread", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 tempfile = "3"

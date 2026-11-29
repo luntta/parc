@@ -9,12 +9,10 @@ A keyboard-driven terminal UI sits inside the same `parc` binary. It uses the sa
 ## Launching
 
 ```bash
-parc          # opens the TUI when stdout is a TTY; otherwise prints `parc today`
-parc tui      # always launches the TUI
-parc --no-tui # forces the plain `parc today` digest, even in a TTY
+parc tui
 ```
 
-The CLI auto-falls-back to the `today` digest when output is piped or redirected, so `parc | head` and `parc > digest.txt` both work without dropping you into a UI.
+The TUI is in maintenance mode: it still works, but gets no new features. Bare `parc` no longer opens it; it prints the [`today` digest]({{ '/cli/resurfacing/' | url }}) instead.
 
 ## Layout
 

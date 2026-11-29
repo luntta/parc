@@ -6,7 +6,8 @@ use crate::error::ParcError;
 use crate::fragment;
 use crate::secure_fs;
 
-/// Reject filenames that could escape the per-fragment attachment directory.
+/// Reject filenames that could escape the per-fragment attachment directory or
+/// collide with internal metadata directories (`.text`).
 /// Filenames must be a single path component with no separators or `..`.
 pub fn validate_attachment_filename(name: &str) -> Result<(), ParcError> {
     if name.is_empty() {
@@ -14,7 +15,7 @@ pub fn validate_attachment_filename(name: &str) -> Result<(), ParcError> {
             "attachment filename cannot be empty".into(),
         ));
     }
-    if name == "." || name == ".." {
+    if name == "." || name == ".." || name == TEXT_SIDECAR_DIR {
         return Err(ParcError::ValidationError(format!(
             "invalid attachment filename '{}'",
             name
@@ -37,6 +38,16 @@ pub fn validate_attachment_filename(name: &str) -> Result<(), ParcError> {
     Ok(())
 }
 
+/// Directory inside `attachments/<id>/` that holds extracted text sidecars.
+/// Excluded from attachment listings, counts, and doctor mismatch checks.
+pub const TEXT_SIDECAR_DIR: &str = ".text";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachMode {
+    Copy,
+    Move,
+}
+
 #[derive(Debug, Clone)]
 pub struct AttachmentInfo {
     pub filename: String,
@@ -50,19 +61,118 @@ pub struct AttachmentRef {
     pub display_text: Option<String>,
 }
 
-/// Attach a file to a fragment. Copies (or moves) the source file into the
-/// fragment's attachment directory and updates the fragment's frontmatter.
-pub fn attach_file(
-    vault: &Path,
-    id_or_prefix: &str,
-    source_path: &Path,
-    move_file: bool,
-) -> Result<String, ParcError> {
-    let full_id = fragment::resolve_id(vault, id_or_prefix)?;
+/// A fragment's `attachments/<full_id>/` folder, which may not exist yet. Neither
+/// `attachments/` nor the fragment's folder may be a symlink: a cloned vault could
+/// otherwise point parc at files outside it, to list, read, send to the Agent, or
+/// write sidecars into. Every path to an attachment goes through here.
+pub fn attachment_dir(vault: &Path, full_id: &str) -> Result<PathBuf, ParcError> {
+    fragment::validate_id(full_id)?;
+    secure_fs::real_dir(vault, &["attachments", full_id])
+}
 
-    if !source_path.exists() {
+/// The path of one attachment, checked as [`attachment_dir`] checks its folder.
+pub fn attachment_path(vault: &Path, full_id: &str, filename: &str) -> Result<PathBuf, ParcError> {
+    validate_attachment_filename(filename)?;
+    Ok(attachment_dir(vault, full_id)?.join(filename))
+}
+
+/// Path to the `.text/` sidecar directory for a fragment, checked as [`attachment_dir`].
+pub fn sidecar_dir(vault: &Path, full_id: &str) -> Result<PathBuf, ParcError> {
+    fragment::validate_id(full_id)?;
+    secure_fs::real_dir(vault, &["attachments", full_id, TEXT_SIDECAR_DIR])
+}
+
+/// Sidecar paths a given attachment filename could have (`.txt` or `.md`).
+pub fn sidecar_paths(
+    vault: &Path,
+    full_id: &str,
+    filename: &str,
+) -> Result<[PathBuf; 2], ParcError> {
+    let dir = sidecar_dir(vault, full_id)?;
+    Ok([
+        dir.join(format!("{filename}.txt")),
+        dir.join(format!("{filename}.md")),
+    ])
+}
+
+/// Remove any `.text/` sidecars belonging to `filename`, and clean up `.text/`
+/// if it is now empty.
+pub fn remove_sidecars(vault: &Path, full_id: &str, filename: &str) -> Result<(), ParcError> {
+    validate_attachment_filename(filename)?;
+    for path in sidecar_paths(vault, full_id, filename)? {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                std::fs::remove_file(&path)?;
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    cleanup_empty_dir(&sidecar_dir(vault, full_id)?);
+    Ok(())
+}
+
+/// Move any `.text/` sidecars belonging to `filename` from one fragment to
+/// another.
+pub fn move_sidecars(
+    vault: &Path,
+    from_id: &str,
+    to_id: &str,
+    filename: &str,
+) -> Result<(), ParcError> {
+    validate_attachment_filename(filename)?;
+    let from_paths = sidecar_paths(vault, from_id, filename)?;
+    let to_paths = sidecar_paths(vault, to_id, filename)?;
+    for (src, dst) in from_paths.iter().zip(to_paths.iter()) {
+        if let Ok(meta) = std::fs::symlink_metadata(src) {
+            if !meta.file_type().is_symlink() && meta.is_file() {
+                if let Some(parent) = dst.parent() {
+                    secure_fs::create_private_dir_all(parent)?;
+                }
+                secure_fs::rename_private_file(src, dst)?;
+            }
+        }
+    }
+    cleanup_empty_dir(&sidecar_dir(vault, from_id)?);
+    cleanup_empty_dir(&attachment_dir(vault, from_id)?);
+    Ok(())
+}
+
+/// Remove `dir` if it is an empty folder (never a symlink to one).
+fn cleanup_empty_dir(dir: &Path) {
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        if let Ok(mut entries) = std::fs::read_dir(dir) {
+            if entries.next().is_none() {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+}
+
+/// Copy or move `source_path` into `attachments/<full_id>/` without modifying
+/// fragment frontmatter. Frontends should call [`crate::ops::Writer::attach`].
+pub fn store_attachment_file(
+    vault: &Path,
+    full_id: &str,
+    source_path: &Path,
+    mode: AttachMode,
+) -> Result<String, ParcError> {
+    fragment::validate_id(full_id)?;
+    let meta = std::fs::symlink_metadata(source_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ParcError::ValidationError(format!("file not found: {}", source_path.display()))
+        } else {
+            ParcError::Io(e)
+        }
+    })?;
+    if meta.file_type().is_symlink() {
         return Err(ParcError::ValidationError(format!(
-            "file not found: {}",
+            "refusing to follow symlink '{}'",
+            source_path.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(ParcError::ValidationError(format!(
+            "not a regular file: {}",
             source_path.display()
         )));
     }
@@ -74,76 +184,113 @@ pub fn attach_file(
         .to_string();
     validate_attachment_filename(&filename)?;
 
-    let attach_dir = vault.join("attachments").join(&full_id);
+    let attach_dir = attachment_dir(vault, full_id)?;
     secure_fs::create_private_dir_all(&attach_dir)?;
 
     let dest = attach_dir.join(&filename);
-    if dest.exists() {
+    if dest.exists() || std::fs::symlink_metadata(&dest).is_ok() {
         return Err(ParcError::ValidationError(format!(
             "attachment '{}' already exists for fragment '{}'",
-            filename,
-            &full_id[..8.min(full_id.len())]
+            filename, full_id
         )));
     }
 
-    if move_file {
-        // Try rename first, fall back to copy+delete for cross-device moves
-        match secure_fs::rename_private_file(source_path, &dest) {
-            Ok(()) => {}
-            Err(ParcError::Io(err)) if err.kind() == std::io::ErrorKind::CrossesDevices => {
-                secure_fs::copy_private_new(source_path, &dest)?;
-                std::fs::remove_file(source_path)?;
+    match mode {
+        AttachMode::Move => {
+            // Try rename first, fall back to copy+delete for cross-device moves
+            match secure_fs::rename_private_attachment(source_path, &dest) {
+                Ok(()) => {}
+                Err(ParcError::Io(err)) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+                    secure_fs::copy_private_new(source_path, &dest)?;
+                    std::fs::remove_file(source_path)?;
+                }
+                Err(err) => return Err(err),
             }
-            Err(err) => return Err(err),
         }
-    } else {
-        secure_fs::copy_private_new(source_path, &dest)?;
-    }
-
-    // Update fragment frontmatter
-    let mut frag = fragment::read_fragment(vault, &full_id)?;
-    if !frag.attachments.contains(&filename) {
-        frag.attachments.push(filename.clone());
-        fragment::write_fragment(vault, &frag)?;
+        AttachMode::Copy => {
+            secure_fs::copy_private_new(source_path, &dest)?;
+        }
     }
 
     Ok(filename)
 }
 
-/// Remove an attachment from a fragment.
-pub fn detach_file(vault: &Path, id_or_prefix: &str, filename: &str) -> Result<(), ParcError> {
+/// Remove an attachment file (and its text sidecars) from `attachments/<full_id>/`
+/// without modifying fragment frontmatter. Frontends should call [`crate::ops::Writer::detach`].
+pub fn remove_attachment_file(
+    vault: &Path,
+    full_id: &str,
+    filename: &str,
+) -> Result<(), ParcError> {
+    fragment::validate_id(full_id)?;
     validate_attachment_filename(filename)?;
-    let full_id = fragment::resolve_id(vault, id_or_prefix)?;
 
-    let attach_path = vault.join("attachments").join(&full_id).join(filename);
-    if attach_path.exists() {
-        std::fs::remove_file(&attach_path)?;
+    let attach_path = attachment_path(vault, full_id, filename)?;
+    match std::fs::symlink_metadata(&attach_path) {
+        Ok(_) => secure_fs::remove_private_file(&attach_path)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ParcError::Io(e)),
     }
+
+    remove_sidecars(vault, full_id, filename)?;
 
     // Remove empty attachment directory
-    let attach_dir = vault.join("attachments").join(&full_id);
-    if attach_dir.is_dir() {
-        if std::fs::read_dir(&attach_dir)?.next().is_none() {
-            let _ = std::fs::remove_dir(&attach_dir);
-        }
-    }
-
-    // Update fragment frontmatter
-    let mut frag = fragment::read_fragment(vault, &full_id)?;
-    frag.attachments.retain(|a| a != filename);
-    fragment::write_fragment(vault, &frag)?;
-
+    cleanup_empty_dir(&attachment_dir(vault, full_id)?);
     Ok(())
 }
 
-/// List attachments for a fragment (from filesystem).
+/// Move the original attachment file (derived sidecars are handled after commit) from `from_id` to `to_id`
+/// without modifying frontmatter. Frontends should call [`crate::ops::Writer::move_attachment`].
+pub fn move_attachment_file(
+    vault: &Path,
+    from_id: &str,
+    to_id: &str,
+    filename: &str,
+) -> Result<(), ParcError> {
+    fragment::validate_id(from_id)?;
+    fragment::validate_id(to_id)?;
+    validate_attachment_filename(filename)?;
+
+    let src = attachment_path(vault, from_id, filename)?;
+    if std::fs::symlink_metadata(&src).is_err() {
+        return Err(ParcError::ValidationError(format!(
+            "attachment '{}' not found on fragment '{}'",
+            filename, from_id
+        )));
+    }
+
+    let dest_dir = attachment_dir(vault, to_id)?;
+    secure_fs::create_private_dir_all(&dest_dir)?;
+    let dest = dest_dir.join(filename);
+    if dest.exists() || std::fs::symlink_metadata(&dest).is_ok() {
+        return Err(ParcError::ValidationError(format!(
+            "attachment '{}' already exists for fragment '{}'",
+            filename, to_id
+        )));
+    }
+
+    secure_fs::rename_private_attachment(&src, &dest)?;
+    cleanup_empty_dir(&attachment_dir(vault, from_id)?);
+    Ok(())
+}
+
+/// List attachments for a fragment (from filesystem). Excludes internal
+/// directories such as `.text/` and skips symlinks.
 pub fn list_attachments(
     vault: &Path,
     id_or_prefix: &str,
 ) -> Result<Vec<AttachmentInfo>, ParcError> {
     let full_id = fragment::resolve_id(vault, id_or_prefix)?;
+    list_attachments_by_id(vault, &full_id)
+}
 
-    let attach_dir = vault.join("attachments").join(&full_id);
+/// List attachments for a fragment whose full ID is already known. A symlinked
+/// attachment folder is an error, not a list of whatever it points at.
+pub fn list_attachments_by_id(
+    vault: &Path,
+    full_id: &str,
+) -> Result<Vec<AttachmentInfo>, ParcError> {
+    let attach_dir = attachment_dir(vault, full_id)?;
     if !attach_dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -152,15 +299,21 @@ pub fn list_attachments(
     for entry in std::fs::read_dir(&attach_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_file() {
-            let metadata = entry.metadata()?;
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                attachments.push(AttachmentInfo {
-                    filename: name.to_string(),
-                    size: metadata.len(),
-                    path,
-                });
-            }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == TEXT_SIDECAR_DIR {
+            continue;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_file() && !metadata.file_type().is_symlink() {
+            attachments.push(AttachmentInfo {
+                filename: name.to_string(),
+                size: metadata.len(),
+                path,
+            });
         }
     }
 
@@ -168,41 +321,26 @@ pub fn list_attachments(
     Ok(attachments)
 }
 
+static ATTACHMENT_REF_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"!\[\[attach:([^\]|]+?)(?:\|([^\]]+?))?\]\]").expect("a valid pattern")
+});
+
 /// Parse `![[attach:filename]]` and `![[attach:filename|display text]]` references
-/// from Markdown body text. Ignores references inside fenced code blocks and inline code.
+/// from Markdown body text. Ignores references inside code blocks and code
+/// spans, found as [`crate::markdown::code_ranges`] finds them.
 pub fn parse_attachment_refs(body: &str) -> Vec<AttachmentRef> {
-    let re = Regex::new(r"!\[\[attach:([^\]|]+?)(?:\|([^\]]+?))?\]\]").unwrap();
-    let mut refs = Vec::new();
-
-    // Track fenced code block state
-    let mut in_fenced_block = false;
-
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fenced_block = !in_fenced_block;
-            continue;
-        }
-        if in_fenced_block {
-            continue;
-        }
-
-        // Remove inline code spans before matching
-        let cleaned = remove_inline_code(line);
-        for caps in re.captures_iter(&cleaned) {
-            refs.push(AttachmentRef {
-                filename: caps[1].trim().to_string(),
-                display_text: caps.get(2).map(|m| m.as_str().trim().to_string()),
-            });
-        }
-    }
-
-    refs
-}
-
-fn remove_inline_code(line: &str) -> String {
-    let re = Regex::new(r"`[^`]+`").unwrap();
-    re.replace_all(line, "").to_string()
+    let code = crate::markdown::code_ranges(body);
+    ATTACHMENT_REF_RE
+        .captures_iter(body)
+        .filter(|caps| {
+            let start = caps.get(0).expect("the whole match").start();
+            !code.iter().any(|range| range.contains(&start))
+        })
+        .map(|caps| AttachmentRef {
+            filename: caps[1].trim().to_string(),
+            display_text: caps.get(2).map(|m| m.as_str().trim().to_string()),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -217,6 +355,35 @@ mod tests {
         let vault = tmp.path().join(".parc");
         crate::vault::init_vault(&vault).unwrap();
         (tmp, vault)
+    }
+
+    /// Through the Writer, which is how attachments change.
+    fn attach_file(
+        vault: &Path,
+        id: &str,
+        source: &Path,
+        move_file: bool,
+    ) -> Result<String, ParcError> {
+        let mode = if move_file {
+            AttachMode::Move
+        } else {
+            AttachMode::Copy
+        };
+        crate::ops::Writer::new(
+            vault,
+            crate::hook::ScriptRunner::new(crate::hook::HookStderr::Capture),
+        )
+        .attach(id, source, mode)
+        .map(|(_, filename)| filename)
+    }
+
+    fn detach_file(vault: &Path, id: &str, filename: &str) -> Result<(), ParcError> {
+        crate::ops::Writer::new(
+            vault,
+            crate::hook::ScriptRunner::new(crate::hook::HookStderr::Capture),
+        )
+        .detach(id, filename)
+        .map(|_| ())
     }
 
     fn create_test_fragment(vault: &Path) -> String {
@@ -373,5 +540,13 @@ Not a ref: ![[attach:fake.png]]
         let refs = parse_attachment_refs(body);
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].filename, "real.png");
+
+        // A ``` line inside a ~~~ fence doesn't end it; a stray backtick hides nothing.
+        let body = "~~~\n```\n![[attach:in-fence.png]]\n~~~\nIt's 5` long: ![[attach:after.png]]";
+        let names: Vec<String> = parse_attachment_refs(body)
+            .into_iter()
+            .map(|r| r.filename)
+            .collect();
+        assert_eq!(names, vec!["after.png"]);
     }
 }

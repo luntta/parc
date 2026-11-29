@@ -1,0 +1,10 @@
+[plugin]
+name = "host"
+version = "0.1.0"
+description = "Calls every fragment host function, for testing"
+wasm = "host.wasm"
+
+[capabilities]
+read_fragments = true
+write_fragments = true
+extend_cli = ["host"]

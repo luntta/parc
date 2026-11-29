@@ -5,5 +5,5 @@ export default {
     "A local-first CLI for capturing, organizing, and retrieving structured fragments of thought.",
   url: "https://luntta.github.io/parc/",
   github: "https://github.com/luntta/parc",
-  license: "MIT",
+  license: "O’Saasy",
 };

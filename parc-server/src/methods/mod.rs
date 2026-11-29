@@ -1,8 +1,13 @@
 pub mod attachment;
 pub mod fragment;
 pub mod history;
+pub mod inbox;
 pub mod link;
+pub mod meaning;
+pub mod recall;
 pub mod schema;
+pub mod settings;
 pub mod tags;
+pub mod trash;
 pub mod vault;
 pub mod write;

@@ -44,25 +44,29 @@ impl Default for SearchState {
 /// made outside the TUI: CLI commands, agents, `git pull`, editors.
 ///
 /// File count and newest mtime catch creates, deletes and in-place edits of
-/// fragment files; the index mtime catches index-only changes (`reindex`).
+/// fragment files. The index is left out: it only ever changes to follow the
+/// files (a load syncs it), so its mtime would just echo changes seen here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct VaultStamp {
     fragment_count: usize,
     newest_fragment: Option<SystemTime>,
     fragments_dir: Option<SystemTime>,
-    index: Option<SystemTime>,
 }
 
 impl VaultStamp {
     pub(super) fn read(vault: &Path) -> Self {
         let mtime = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        let dir = vault.join("fragments");
+        let Ok(dir) = parc_core::secure_fs::real_dir(vault, &["fragments"]) else {
+            return Self::default();
+        };
 
         let mut fragment_count = 0;
         let mut newest_fragment = None;
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
-                if entry.path().extension().is_some_and(|ext| ext == "md") {
+                if entry.file_type().is_ok_and(|t| t.is_file())
+                    && entry.path().extension().is_some_and(|ext| ext == "md")
+                {
                     fragment_count += 1;
                     let modified = entry.metadata().and_then(|m| m.modified()).ok();
                     newest_fragment = newest_fragment.max(modified);
@@ -74,7 +78,6 @@ impl VaultStamp {
             fragment_count,
             newest_fragment,
             fragments_dir: mtime(&dir),
-            index: mtime(&vault.join("index.db")),
         }
     }
     #[cfg(test)]
@@ -250,7 +253,7 @@ fn load_today_rows(vault: &Path, config: &Config) -> Result<Vec<Row>> {
             date: today,
         }),
     ];
-    due_filters.extend(resurfacing::unfinished_status_filters());
+    due_filters.extend(resurfacing::unfinished_status_filters(vault, "todo"));
     push_section(
         &mut rows,
         "Due today / overdue",
@@ -314,7 +317,7 @@ fn load_stale_rows(vault: &Path, config: &Config) -> Result<Vec<Row>> {
                 date: cutoff.clone(),
             }),
         ];
-        filters.extend(resurfacing::unfinished_status_filters());
+        filters.extend(resurfacing::unfinished_status_filters(vault, fragment_type));
         groups.push(resurfacing::run_search(
             vault,
             &SearchQuery {
@@ -345,7 +348,7 @@ fn load_due_rows(vault: &Path) -> Result<Vec<Row>> {
             date: next_week,
         }),
     ];
-    filters.extend(resurfacing::unfinished_status_filters());
+    filters.extend(resurfacing::unfinished_status_filters(vault, "todo"));
 
     let mut rows = query_rows(
         vault,
@@ -474,7 +477,7 @@ fn load_review_rows(vault: &Path, config: &Config) -> Result<Vec<Row>> {
             date: next_week,
         }),
     ];
-    due_filters.extend(resurfacing::unfinished_status_filters());
+    due_filters.extend(resurfacing::unfinished_status_filters(vault, "todo"));
     push_section(
         &mut rows,
         "Open todos due soon",
@@ -500,7 +503,7 @@ fn load_review_rows(vault: &Path, config: &Config) -> Result<Vec<Row>> {
             date: stale_cutoff,
         }),
     ];
-    stale_filters.extend(resurfacing::unfinished_status_filters());
+    stale_filters.extend(resurfacing::unfinished_status_filters(vault, "todo"));
     push_section(
         &mut rows,
         "Stale todos",

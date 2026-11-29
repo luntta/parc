@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'nonce-parc-editor'; font-src 'self'; img-src 'self' parc-attach:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>parc</title>
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="node_modules/@luntta/aihio/dist/aihio.css"><link rel="stylesheet" href="style.css">
+  <script defer src="dist/workspace.js"></script>
+</head><body data-phase="loading">
+  <aside id="sidebar" aria-label="Archive navigation">
+    <div class="side-head">
+      <aihio-dropdown id="vaultMenu" class="switcher-menu">
+        <aihio-button slot="trigger" id="scope" class="switcher" variant="ghost" disabled>
+          <span id="vaultMark" class="vault-mark" aria-hidden="true"></span>
+          <span class="switcher-name"><span class="sr">Vault: </span><span id="vaultName">Opening…</span></span>
+          <i data-icon="chevrons" class="icon chevrons"></i>
+        </aihio-button>
+      </aihio-dropdown>
+      <aihio-button id="sidebarHide" class="side-icon" variant="ghost" size="icon" aria-label="Hide sidebar" aria-controls="sidebar" aria-keyshortcuts="Control+Backslash" title="Hide sidebar (Ctrl+\)"><i data-icon="sidebar" class="icon"></i></aihio-button>
+      <aihio-button id="newCapture" class="compose" data-view="capture" variant="ghost" size="icon" aria-label="New capture" title="New capture (+)" aria-keyshortcuts="+ Control+N"><i data-icon="compose" class="icon"></i></aihio-button>
+    </div>
+
+    <nav aria-label="Workspace">
+      <button type="button" data-view="pulse" aria-keyshortcuts="P"><i data-icon="pulse" class="icon"></i><span>Pulse</span><kbd aria-hidden="true">P</kbd></button>
+      <button type="button" data-view="inbox" aria-keyshortcuts="I"><i data-icon="inbox" class="icon"></i><span>Inbox</span><span id="inboxBadge" class="nav-badge" hidden></span><kbd aria-hidden="true">I</kbd></button>
+      <button type="button" id="goTo" aria-keyshortcuts="Control+K"><i data-icon="command" class="icon"></i><span>Go to…</span><kbd aria-hidden="true">Ctrl K</kbd></button>
+      <button type="button" data-view="search" aria-keyshortcuts="/ Control+F"><i data-icon="search" class="icon"></i><span>Search</span><kbd aria-hidden="true">/</kbd></button>
+      <button type="button" data-view="graph" aria-keyshortcuts="G"><i data-icon="graph" class="icon"></i><span>Graph</span><kbd aria-hidden="true">G</kbd></button>
+      <button type="button" data-view="agent" aria-keyshortcuts="A"><i data-icon="agent" class="icon"></i><span>Agent</span><kbd aria-hidden="true">A</kbd></button>
+    </nav>
+
+    <section class="list" aria-labelledby="listHeading">
+      <h2 id="listHeading" class="sr">Fragments</h2>
+      <div class="list-tools">
+        <div class="filter-box" id="filterBox">
+          <i data-icon="search" class="icon"></i>
+          <aihio-input id="filter" type="search" size="sm" placeholder="Filter" aria-label="Filter fragments" aria-describedby="count" title="Words, or the search language: type:todo #tag due:overdue" autocomplete="off"></aihio-input>
+          <span id="count"></span>
+        </div>
+        <button type="button" id="openOnly" class="chip" aria-pressed="false" title="Show only open work: hide done, closed and archived fragments"><i data-icon="ring" class="icon"></i>Open</button>
+        <aihio-dropdown id="listView" class="list-view" align="end">
+          <aihio-button slot="trigger" variant="ghost" size="icon" aria-label="Group and sort the list" title="Group and sort the list"><i data-icon="sort" class="icon"></i></aihio-button>
+        </aihio-dropdown>
+      </div>
+      <p id="empty">Opening vault…</p>
+      <ul id="recent" aria-labelledby="listHeading"></ul>
+    </section>
+
+    <div class="side-foot">
+      <button type="button" id="quickCapture" class="side-link" title="A small capture window over other apps"><i data-icon="bolt" class="icon"></i><span>Quick capture</span></button>
+      <button type="button" id="openSettings" class="side-link icon-only" aria-label="Settings" title="Settings"><i data-icon="settings" class="icon"></i></button>
+    </div>
+    <div id="resizer" class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="sidebar" tabindex="0"></div>
+  </aside>
+
+  <!-- The work area is a panel lying on the window, beside the sidebar. Tabs are its top edge: the first group's strip
+       starts with Show sidebar while the sidebar is hidden, and the current group's strip ends with the shown
+       fragment's actions (tabs.js moves both into place). -->
+  <main id="main">
+    <div id="groups" class="panes"></div>
+
+    <footer class="statusbar">
+      <p id="status" role="status"></p>
+      <div class="status-end"><span id="revision" class="save-state"></span><p id="stats" class="stats"></p></div>
+    </footer>
+
+    <aihio-button id="sidebarShow" class="strip-icon" variant="ghost" size="icon" aria-label="Show sidebar" aria-controls="sidebar" aria-keyshortcuts="Control+Backslash" title="Show sidebar (Ctrl+\)"><i data-icon="sidebar" class="icon"></i></aihio-button>
+    <aihio-cluster id="docActions" gap="tight" align="center" class="actions">
+      <span id="recTime" class="rec-time" hidden>0:00</span>
+      <aihio-button id="cancel" variant="ghost" size="sm" hidden>Discard</aihio-button>
+      <span id="languageSlot" class="language-slot"></span>
+      <aihio-button id="record" variant="outline" size="sm"><i data-icon="mic" class="icon" id="recordIcon"></i><span id="recordLabel">Dictate</span></aihio-button>
+      <label id="destinationLabel" class="destination" hidden><span>Save to</span><select id="destination"></select></label>
+      <aihio-dropdown id="fragmentMenu" align="end" hidden>
+        <aihio-button slot="trigger" variant="ghost" size="icon" aria-label="Fragment actions" title="Fragment actions"><i data-icon="more" class="icon"></i></aihio-button>
+        <aihio-dropdown-item value="history"><i data-icon="history" class="icon"></i><span>History</span></aihio-dropdown-item>
+        <aihio-dropdown-item value="attach"><i data-icon="paperclip" class="icon"></i><span>Attach file…</span></aihio-dropdown-item>
+        <aihio-dropdown-item value="copy"><i data-icon="copy" class="icon"></i><span>Copy link</span></aihio-dropdown-item>
+        <aihio-dropdown-item value="archive"><i data-icon="archive" class="icon"></i><span id="archiveLabel">Archive</span></aihio-dropdown-item>
+        <aihio-dropdown-separator></aihio-dropdown-separator>
+        <aihio-dropdown-item value="trash"><i data-icon="trash" class="icon"></i><span>Move to trash</span></aihio-dropdown-item>
+      </aihio-dropdown>
+      <aihio-button id="save" size="sm" disabled>Save<kbd id="saveKey" aria-hidden="true"></kbd></aihio-button>
+    </aihio-cluster>
+  </main>
+  <datalist id="tagOptions"></datalist>
+
+  <!-- A tab's content. Each tab gets its own copy; its ids gain the tab's number (title → title-3). -->
+  <template id="docTemplate">
+    <div class="scroll">
+      <div class="doc-layout">
+        <section id="sourcePane" class="source-pane" aria-label="Document viewer" hidden></section>
+        <div id="sourceRailBar" class="source-rail-bar" hidden>
+          <div class="lens" role="group" aria-label="Source side panel">
+            <button type="button" id="railNotes" class="lens-option" data-rail="notes" aria-pressed="true">Notes</button>
+            <button type="button" id="railRelated" class="lens-option" data-rail="related" aria-pressed="false">Related<span id="railRelatedCount" class="rail-count" hidden></span></button>
+          </div>
+        </div>
+        <article id="document" class="workspace-page doc" aria-label="Fragment editor">
+          <div id="meta" class="doc-meta"></div>
+          <label class="sr" for="title">Fragment title</label>
+          <textarea id="title" class="doc-title" rows="1" placeholder="Untitled" autocomplete="off"></textarea>
+          <div id="quoteActions" class="quote-actions" hidden></div>
+          <div id="draft" class="draft"></div>
+          <section id="docAttachments" class="doc-attachments" aria-labelledby="docAttachmentsTitle" hidden>
+            <h2 id="docAttachmentsTitle" class="section-label">Attachments<small id="docAttachmentsNote"></small></h2>
+            <div id="docAttachmentsBody"></div>
+          </section>
+          <section id="docGraph" class="doc-graph" aria-labelledby="docGraphTitle" hidden>
+            <h2 id="docGraphTitle" class="section-label">Graph<small id="docGraphNote"></small></h2>
+            <div id="docGraphBody"></div>
+          </section>
+        </article>
+        <aside id="related" class="related" aria-labelledby="relatedTitle" data-count="0">
+          <h2 id="relatedTitle" class="section-label">Related</h2>
+          <p class="related-empty" hidden></p>
+          <ol class="related-list" aria-labelledby="relatedTitle"></ol>
+        </aside>
+      </div>
+    </div>
+  </template>
+  <template id="viewTemplate">
+    <div class="scroll">
+      <section id="tool" class="workspace-page wide tool" aria-labelledby="toolTitle">
+        <header class="tool-head">
+          <h1 id="toolTitle" class="tool-title"></h1>
+          <p id="intro" class="intro"></p>
+        </header>
+        <form id="searchForm" class="search-form" role="search" hidden>
+          <div class="search-row">
+            <div class="search-field">
+              <aihio-input id="query" class="query" name="q" type="search" size="lg" aria-label="Search the archive" placeholder="Words, #tags, or type:decision" autocomplete="off"></aihio-input>
+            </div>
+            <aihio-button type="submit" size="lg">Search</aihio-button>
+          </div>
+          <div class="hints" id="hints"><span class="hints-label" id="hintsLabel">Filters</span></div>
+        </form>
+        <div id="results" class="view-out"></div>
+      </section>
+    </div>
+  </template>
+
+  <aihio-dialog id="settings">
+    <aihio-dialog-header>
+      <aihio-dialog-title>Settings</aihio-dialog-title>
+      <aihio-dialog-description>Kept on this computer, beside the list of opened vaults.</aihio-dialog-description>
+    </aihio-dialog-header>
+    <div class="settings-body">
+      <section aria-labelledby="appearanceHeading">
+        <h3 id="appearanceHeading">Appearance</h3>
+        <div class="setting">
+          <div class="setting-text"><strong id="themeLabel">Theme</strong><span id="themeSub" class="setting-sub">System follows your desktop’s light or dark setting.</span></div>
+          <div id="themeChoice" class="segmented" role="radiogroup" aria-labelledby="themeLabel">
+            <label><input type="radio" name="theme" value="system"><i data-icon="monitor" class="icon"></i>System</label>
+            <label><input type="radio" name="theme" value="light"><i data-icon="sun" class="icon"></i>Light</label>
+            <label><input type="radio" name="theme" value="dark"><i data-icon="moon" class="icon"></i>Dark</label>
+          </div>
+        </div>
+      </section>
+      <section aria-labelledby="dictationHeading">
+        <h3 id="dictationHeading">Dictation</h3>
+        <p id="speechState" class="setting-state"></p>
+        <div class="setting setting-stack">
+          <div class="setting-text"><strong id="languagesLabel">Languages you dictate in</strong><span class="setting-sub">With more than one, pick the language next to Dictate. With none, it is detected.</span></div>
+          <div id="languageList" class="language-list" role="group" aria-labelledby="languagesLabel"></div>
+        </div>
+        <div class="setting setting-stack">
+          <div class="setting-text"><strong id="modelsLabel">Speech model</strong><span class="setting-sub">Downloaded from Hugging Face only when you press Download.</span></div>
+          <ul id="modelList" class="model-list" aria-labelledby="modelsLabel"></ul>
+          <p id="modelMessage" class="setting-sub" role="status"></p>
+          <div class="model-custom">
+            <span class="setting-text"><span>Your own model file</span><span id="modelPath" class="path">None</span></span>
+            <aihio-button id="pickModel" variant="outline" size="sm">Choose…</aihio-button>
+          </div>
+        </div>
+        <div class="setting">
+          <div class="setting-text"><strong>whisper-cli</strong><span id="binPath" class="path">From PATH</span></div>
+          <aihio-button id="clearBin" variant="ghost" size="sm">Use PATH</aihio-button>
+          <aihio-button id="pickBin" variant="outline" size="sm">Choose…</aihio-button>
+        </div>
+        <p class="setting-hint">Audio is transcribed on this computer by whisper.cpp and never uploaded. Install whisper.cpp for whisper-cli.</p>
+      </section>
+      <section aria-labelledby="recallHeading">
+        <h3 id="recallHeading">Recall</h3>
+        <p id="meaningState" class="setting-state"></p>
+        <div class="setting setting-stack">
+          <div class="setting-text"><strong id="meaningLabel">Meaning model</strong><span class="setting-sub">Lets Related find notes that say the same thing in other words, or in another language. Downloaded from Hugging Face only when you press Download.</span></div>
+          <ul id="meaningList" class="model-list" aria-labelledby="meaningLabel"></ul>
+          <p id="meaningMessage" class="setting-sub" role="status"></p>
+        </div>
+        <p class="setting-hint">Notes are read on this computer and never uploaded. The parc command and every vault use the same download.</p>
+      </section>
+      <section aria-labelledby="vaultHeading">
+        <h3 id="vaultHeading">Types and statuses</h3>
+        <div class="setting">
+          <div class="setting-text"><span>Which types are on, what each type holds, and where attachment text is stored are kept in each vault.</span></div>
+          <aihio-button id="vaultSettingsLink" variant="outline" size="sm">Vault settings…</aihio-button>
+        </div>
+      </section>
+      <section aria-labelledby="inboxHeading">
+        <h3 id="inboxHeading">Inbox folders</h3>
+        <div id="inboxFolders" class="inbox-folders"></div>
+        <p class="setting-hint">Drop PDFs, Word documents, presentations, HTML or text files into a vault’s inbox folder. Bookmark it in your file manager so browser downloads can land straight in.</p>
+      </section>
+      <section aria-labelledby="quickHeading">
+        <h3 id="quickHeading">Quick capture</h3>
+        <aihio-field>
+          <span slot="label">Global shortcut</span>
+          <aihio-input id="shortcutInput" placeholder="CommandOrControl+Shift+Space" autocomplete="off"></aihio-input>
+          <span slot="description" id="shortcutState">Leave empty for none.</span>
+        </aihio-field>
+        <div class="setting">
+          <div class="setting-text"><strong>Or bind a key in your desktop</strong><span class="setting-sub">The reliable way on Wayland: in the desktop’s own shortcut settings, have a key run <code id="captureCommand"></code></span></div>
+          <aihio-button id="copyCaptureCommand" variant="outline" size="sm">Copy</aihio-button>
+        </div>
+      </section>
+    </div>
+    <aihio-dialog-footer>
+      <aihio-button variant="outline" commandfor="settings" command="--close">Cancel</aihio-button>
+      <aihio-button id="settingsSave">Save</aihio-button>
+    </aihio-dialog-footer>
+  </aihio-dialog>
+
+  <aihio-dialog id="vaultSettings" class="vault-settings">
+    <aihio-dialog-header>
+      <aihio-dialog-title id="vsTitle">Vault settings</aihio-dialog-title>
+      <aihio-dialog-description id="vsDescription"></aihio-dialog-description>
+    </aihio-dialog-header>
+    <div id="vsBody" class="settings-body vs-body"></div>
+    <aihio-dialog-footer id="vsFooter"></aihio-dialog-footer>
+  </aihio-dialog>
+</body></html>

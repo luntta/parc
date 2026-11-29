@@ -1,4 +1,4 @@
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, Days, Local, NaiveDate};
 
 use crate::error::ParcError;
 
@@ -16,6 +16,45 @@ pub enum RelativeDate {
     Overdue,
     DaysAgo(u32),
     InDays(u32),
+}
+
+/// Parses a calendar date written exactly as `YYYY-MM-DD`. chrono alone also
+/// takes `2026-3-5` or `+2026-03-05`, which then sort wrongly against the
+/// zero-padded dates the index compares as text.
+pub fn parse_ymd(value: &str) -> Option<NaiveDate> {
+    let b = value.as_bytes();
+    let shape = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    shape
+        .then(|| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .flatten()
+}
+
+/// `days` after `from` (before it when negative), held within years 0000 to
+/// 9999, so even `in-999999999-days` gives a date and every date keeps four
+/// year digits.
+pub fn offset_date(from: NaiveDate, days: i64) -> NaiveDate {
+    let min = NaiveDate::from_ymd_opt(0, 1, 1).expect("year 0 is a date");
+    let max = NaiveDate::from_ymd_opt(9999, 12, 31).expect("year 9999 is a date");
+    let shifted = if days >= 0 {
+        from.checked_add_days(Days::new(days.unsigned_abs()))
+    } else {
+        from.checked_sub_days(Days::new(days.unsigned_abs()))
+    };
+    shifted
+        .unwrap_or(if days >= 0 { max } else { min })
+        .clamp(min, max)
+}
+
+/// Today's local date moved by `days`, as `YYYY-MM-DD`; see [`offset_date`].
+pub fn days_from_today(days: i64) -> String {
+    offset_date(Local::now().date_naive(), days)
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 /// Try to parse a string as a relative date shorthand.
@@ -130,13 +169,13 @@ pub fn resolve_relative_date_to_range(rel: &RelativeDate) -> (String, String) {
             ("0000-01-01".to_string(), yesterday)
         }
         RelativeDate::DaysAgo(n) => {
-            let d = (today - chrono::Duration::days(*n as i64))
+            let d = offset_date(today, -i64::from(*n))
                 .format("%Y-%m-%d")
                 .to_string();
             (d.clone(), d)
         }
         RelativeDate::InDays(n) => {
-            let d = (today + chrono::Duration::days(*n as i64))
+            let d = offset_date(today, i64::from(*n))
                 .format("%Y-%m-%d")
                 .to_string();
             (d.clone(), d)
@@ -146,15 +185,19 @@ pub fn resolve_relative_date_to_range(rel: &RelativeDate) -> (String, String) {
 
 /// Resolve a --due value to a concrete YYYY-MM-DD date string.
 /// If the input is a relative shorthand, resolve it to the end of the range
-/// (e.g. this-week → Sunday, next-week → next Sunday).
-/// If not a shorthand, pass through as-is (assumed YYYY-MM-DD).
+/// (e.g. this-week → Sunday, next-week → next Sunday). `overdue` is a filter,
+/// not a date, so it is refused. Otherwise the input must be YYYY-MM-DD.
 pub fn resolve_due_date(input: &str) -> Result<String, ParcError> {
     if let Some(rel) = parse_relative_date(input) {
+        if rel == RelativeDate::Overdue {
+            return Err(ParcError::ParseError(
+                "'overdue' finds fragments in a search; a due date needs a day (today, in-3-days, YYYY-MM-DD, …)".into(),
+            ));
+        }
         let (_start, end) = resolve_relative_date_to_range(&rel);
         Ok(end)
     } else {
-        // Validate it's a valid date or pass through
-        if NaiveDate::parse_from_str(input, "%Y-%m-%d").is_ok() {
+        if parse_ymd(input).is_some() {
             Ok(input.to_string())
         } else {
             Err(ParcError::ParseError(format!(
@@ -246,6 +289,49 @@ mod tests {
     #[test]
     fn test_resolve_due_date_invalid() {
         assert!(resolve_due_date("not-valid").is_err());
+        assert!(resolve_due_date("2026-3-5").is_err());
+        assert!(resolve_due_date("overdue").is_err());
+    }
+
+    #[test]
+    fn dates_are_exactly_yyyy_mm_dd() {
+        assert!(parse_ymd("2026-03-05").is_some());
+        for bad in [
+            "2026-3-5",
+            "2026-03-5",
+            "+2026-03-05",
+            "2026-02-30",
+            "2026/03/05",
+            " 2026-03-05",
+            "２０２６-03-05",
+        ] {
+            assert!(parse_ymd(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn huge_offsets_saturate_instead_of_panicking() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        assert_eq!(
+            offset_date(today, 3),
+            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()
+        );
+        assert_eq!(
+            offset_date(today, i64::MAX),
+            NaiveDate::from_ymd_opt(9999, 12, 31).unwrap()
+        );
+        assert_eq!(
+            offset_date(today, -i64::MAX),
+            NaiveDate::from_ymd_opt(0, 1, 1).unwrap()
+        );
+        let (start, end) =
+            resolve_relative_date_to_range(&parse_relative_date("in-999999999-days").unwrap());
+        assert_eq!((start.as_str(), end.as_str()), ("9999-12-31", "9999-12-31"));
+        assert_eq!(
+            resolve_relative_date_to_range(&RelativeDate::DaysAgo(u32::MAX)).0,
+            "0000-01-01"
+        );
+        assert_eq!(days_from_today(-i64::MAX), "0000-01-01");
     }
 
     #[test]
