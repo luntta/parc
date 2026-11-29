@@ -1,6 +1,6 @@
 # Roadmap: what's next
 
-Recall and Step 3 updated 2026-11-29; other sections last reviewed 2026-11-26.
+Recall and Steps 3–4 updated 2026-11-29; other sections last reviewed 2026-11-26.
 
 ## Done
 
@@ -105,13 +105,24 @@ Quick Capture now supports local dictation, a two-result Related strip, tag and 
 
 ### 4. Agent & Dictation Loop
 
-- **Close the Agent → Vault loop (`agent.js`, `agent.cjs`)**:
-  - **Save as fragment** (with verified `[[ID]]` provenance through `ops::Writer`, step 5 of [ai-second-brain.md](ai-second-brain.md)) and **Copy Markdown** on every answer.
-  - Tool-output context pruning for long chats, multi-fragment `@` pinning in the composer, and a **"Synthesize connection"** button on the Related panel.
-  - Optional extra providers (API key for Anthropic / OpenAI-compatible endpoints, local model server) and measuring the agent on the recall benchmark.
-- **Dictation UX (`speech.js`, `backend.cjs`)**:
-  - Live audio level meter (`AnalyserNode`) while recording and a microphone input picker in Settings.
-  - Chunking / warm `whisper-server` to lift the 2-minute cap and model cold-load delay.
+**Ticketed, not started.** Start with explicitly saving a cited answer through `ops::Writer` ([portable results](ai-second-brain.md)). The Agent keeps read-only tools; copying, pinning and proposing a connection do not write fragments. Dictation can proceed independently. Extra providers are optional and do not gate the milestone.
+
+| Order | Deliverable | Parc todo |
+| --- | --- | --- |
+| 1 | Agent: save a reviewed answer as a fragment with verified citations | `01M8KT9EP0TGWEAR1J006JVHH8` |
+| 2 | Agent: copy a completed answer as Markdown | `01M8KT9EQ9MJYTCG6ZE4B2WKRE` |
+| 3 | Agent: bound tool output in long conversations | `01M8KT9EQHKTD693YP1SVVQH8B` |
+| 4 | Agent: pin multiple fragments with @ in the composer | `01M8KT9EQSGJZY5484TMS7HA5S` |
+| 5 | Related: propose a cited connection between fragments | `01M8KT9ER16YE21R9P11CFZ9JR` |
+| 6 | Agent: score cited answers and abstention on the recall fixture | `01M8KT9ER814Z3KND0RJN17DCP` |
+| 7 | Dictation: show the live microphone level while recording | `01M8KT9ERHXRQGRB6WJEZ3AHE5` |
+| 8 | Dictation: choose a microphone in Settings | `01M8KT9ERRXY1GAKQSTQSWBAN7` |
+| 9 | Dictation: reuse a warm local Whisper recognizer | `01M8KT9ES0YWB812S833DMTBR2` |
+| 10 | Dictation: record beyond two minutes with bounded chunks | `01M8KT9ES70DW592Z7K4ZHQA4K` |
+| 11 | Agent (optional): support OpenAI-compatible endpoints and local model servers | `01M8KT9ESF119PGGKG1R4EZ4NF` |
+| 12 | Agent (optional): add a direct Anthropic provider | `01M8KT9ESQMX07DXPES48B26SF` |
+
+Read the acceptance checks with `parc show <id>`, or list the tickets with `parc list todo --tag step-4`. The [live dictation experiment](live-dictation.md) (`01M8KH5PY5TP82Q705NDFVY1TX`) is separate: a warm recognizer may serve both efforts, but removing the recording limit does not require live preview.
 
 ### 5. Production Desktop Polish & Packaging
 
