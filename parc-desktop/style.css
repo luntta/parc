@@ -1426,8 +1426,10 @@ body.quick { display: block; background: var(--aihio-color-page-bg); }
 .quick-title { font-size: var(--aihio-font-size-xl, 1.25rem); font-weight: var(--aihio-font-weight-heading); }
 .quick-body { font-size: .9375rem; line-height: 1.6; }
 :is(.quick-title, .quick-body)::placeholder { color: var(--faint); }
-.quick-foot { display: flex; align-items: center; gap: .75rem; padding-top: .5rem; border-top: 1px solid var(--rule); }
-.quick-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--aihio-font-size-badge); }
+.quick-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; padding-top: .5rem; border-top: 1px solid var(--rule); }
+.quick-status { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; color: var(--muted); font-size: var(--aihio-font-size-badge); }
+.quick-status:empty { display: none; }
+.quick-foot #qRecord { margin-inline-end: auto; }
 .quick-status[data-tone="error"] { color: var(--aihio-color-destructive-text); }
 .quick-keys { color: var(--muted); font-size: var(--aihio-font-size-badge); white-space: nowrap; }
 

@@ -2,6 +2,7 @@
 // locally, so closing the window by accident loses nothing; Esc asks before dropping it.
 import '@luntta/aihio';
 import { initSystemTheme } from './theme.js';
+import { dictation } from './speech.js';
 
 const $ = id => document.getElementById(id), api = window.parc;
 initSystemTheme(api);
@@ -14,6 +15,8 @@ const capital = s => s ? s[0].toUpperCase() + s.slice(1).replace(/[-_]/g, ' ') :
 const isMac = /Mac/.test(navigator.platform);
 $('qSaveKey').textContent = isMac ? '⌘S' : 'Ctrl S';
 let busy = false, finished = false, initialized = false;
+let phase = 'idle', selection;
+const body = $('qBody');
 
 const empty = () => !$('qTitle').value.trim() && !$('qBody').value.trim();
 function status(message, error = false) {
@@ -24,6 +27,36 @@ function keep() {
   if (finished || !initialized) return;
   remember.set(DRAFT, empty() ? null : { vault: $('qVault').value, type: $('qType').value, title: $('qTitle').value, body: $('qBody').value });
 }
+function controls() {
+  const locked = busy || phase !== 'idle';
+  $('qTitle').readOnly = body.readOnly = locked;
+  $('qVault').disabled = $('qType').disabled = locked;
+  $('qSave').toggleAttribute('disabled', locked);
+  $('qSave').toggleAttribute('loading', busy);
+  const recording = phase === 'recording', record = $('qRecord');
+  record.toggleAttribute('disabled', !initialized || busy || (locked && !recording));
+  $('qRecordLabel').textContent = recording ? 'Stop & transcribe' : phase === 'transcribing' ? 'Transcribing…' : 'Dictate';
+  $('qCancel').hidden = !recording;
+  document.querySelector('.quick-keys').hidden = locked;
+}
+function insertAt(text, from, to) {
+  const before = from && !/\s/.test(body.value[from - 1]) ? ' ' : '';
+  const after = to < body.value.length && !/[\s.,;:!?)]/.test(body.value[to]) ? ' ' : '';
+  body.setRangeText(before + text + after, from, to, 'end');
+  body.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const voice = dictation(api, next => {
+  phase = next; controls();
+  if (next === 'idle') body.focus();
+  if (next === 'recording') $('qRecord').querySelector('button')?.focus();
+}, message => status(message, message instanceof Error), text => insertAt(text, ...selection));
+$('qRecord').addEventListener('click', () => {
+  if (phase === 'recording') return voice.stop();
+  if (!initialized || busy || phase !== 'idle') return;
+  selection = [body.selectionStart, body.selectionEnd];
+  voice.start();
+});
+$('qCancel').addEventListener('click', () => voice.stop(true));
 // The vault's types that are on; a capture starts as the vault's default unless a draft chose another.
 async function types(vault, chosen) {
   let list = [];
@@ -34,10 +67,9 @@ async function types(vault, chosen) {
   $('qType').value = names.includes(chosen) ? chosen : start;
 }
 async function save() {
-  if (!initialized || finished) return;
+  if (!initialized || finished || phase !== 'idle') return;
   if (busy || empty()) { if (empty()) status('Write something first.', true); return; }
-  busy = true; $('qTitle').readOnly = $('qBody').readOnly = true;
-  $('qType').disabled = $('qVault').disabled = true; $('qSave').setAttribute('loading', '');
+  busy = true; controls();
   try {
     const note = await api.save($('qVault').value, { title: $('qTitle').value, body: $('qBody').value, type: $('qType').value, fields: {}, tags: [] });
     finished = true; remember.set(DRAFT, null);
@@ -46,13 +78,13 @@ async function save() {
   } catch (err) { status(err, true); }
   finally {
     if (!finished) {
-      busy = false; $('qTitle').readOnly = $('qBody').readOnly = false;
-      $('qType').disabled = $('qVault').disabled = false; $('qSave').removeAttribute('loading');
+      busy = false; controls();
     }
   }
 }
 async function close() {
-  if (busy || !initialized) return;
+  if (phase === 'recording') return voice.stop(true);
+  if (busy || !initialized || phase !== 'idle') return;
   if (empty()) { remember.set(DRAFT, null); return window.close(); }
   const choice = await api.discard({ title: $('qTitle').value || $('qBody').value.split('\n')[0], canSave: true });
   if (choice === 'save') return save();
@@ -66,7 +98,7 @@ $('qTitle').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isCom
 document.addEventListener('keydown', e => {
   const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
   if (ctrl && (e.key === 'Enter' || e.key.toLowerCase() === 's')) { e.preventDefault(); save(); }
-  else if (e.key === 'Escape' && !e.target.closest('select')) { e.preventDefault(); close(); }
+  else if (e.key === 'Escape' && !e.target.closest?.('select')) { e.preventDefault(); close(); }
 });
 window.addEventListener('beforeunload', keep);
 
@@ -78,7 +110,7 @@ window.addEventListener('beforeunload', keep);
     $('qVault').value = known(draft?.vault) ? draft.vault : known(last) ? last : vaults[0].path;
     await types($('qVault').value, draft?.type);
     if (draft) { $('qTitle').value = draft.title || ''; $('qBody').value = draft.body || ''; status('Restored what you were writing.'); }
-    initialized = true;
+    initialized = true; controls();
   } catch (err) { status(err, true); }
   $('qBody').focus();
 })();

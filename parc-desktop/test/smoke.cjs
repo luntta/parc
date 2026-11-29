@@ -363,15 +363,34 @@ async function check() {
   await js('{ const q = document.querySelector("[data-current] .query"); q.value = "ferry office"; q.dispatchEvent(new Event("input", { bubbles: true })); }');
   await until('document.querySelector("[data-current] .view-out .row-title")?.textContent === "Call the ferry office"');
   section('Quick capture window');
-  // The quick capture window saves a typed fragment and closes.
+  // The capture's own renderer uses the fake microphone and local recognizer, not the workspace editor.
   await js('document.querySelector("#quickCapture").click()');
   let quick; await eventually(async () => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
   await eventually(() => quick.webContents.executeJavaScript('document.querySelector("#qType")?.options.length > 1'));
-  await quick.webContents.executeJavaScript('document.querySelector("#qVault").value = document.querySelector("#qVault").options[0].value; document.querySelector("#qType").value = "idea"; document.querySelector("#qBody").value = "Ferry timetable as a widget"; document.querySelector("#qBody").dispatchEvent(new Event("input"))');
-  await quick.webContents.executeJavaScript('document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }))');
+  const qjs = code => quick.webContents.executeJavaScript(code, true);
+  const quntil = code => eventually(() => qjs(code));
+  await qjs('document.querySelector("#qVault").value = document.querySelector("#qVault").options[0].value; document.querySelector("#qType").value = "idea"; document.querySelector("#qTitle").value = "Ferry timetable as a widget"; const body = document.querySelector("#qBody"); body.value = "Keep old."; body.setSelectionRange(5,8); body.dispatchEvent(new Event("input"))');
+  const record = 'document.querySelector("#qRecord button").click()', recording = '!document.querySelector("#qCancel").hidden';
+  const modelPath = process.env.PARC_WHISPER_MODEL;
+  try {
+    process.env.PARC_WHISPER_MODEL = path.join(dir, 'missing-model');
+    await qjs(record);
+    await quntil('document.querySelector("#qStatus").textContent.includes("speech model") && !body.readOnly');
+    assert.equal(await qjs('body.value'), 'Keep old.');
+  } finally { process.env.PARC_WHISPER_MODEL = modelPath; }
+  await qjs(record); await quntil(recording);
+  await qjs(saveKey); // a shortcut during recording must not save and close
+  await qjs('body.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}))');
+  await quntil('document.querySelector("#qStatus").textContent.includes("discarded") && !body.readOnly');
+  assert.equal(await qjs('body.value'), 'Keep old.');
+  await qjs(record); await quntil(recording); await delay(1100); await qjs(record);
+  await quntil('body.value === "Keep Synthetic transcript." && !body.readOnly');
+  assert.ok(!(await prototype.list()).some(r => r.title === 'Ferry timetable as a widget'));
+  await qjs(saveKey);
   await eventually(async () => quick.isDestroyed());
   const idea = (await prototype.list()).find(r => r.title === 'Ferry timetable as a widget');
   assert.equal(idea?.type, 'idea');
+  assert.equal((await prototype.get(idea.id)).body.trim(), 'Keep Synthetic transcript.');
   const reopenQuick = async () => {
     await js('document.querySelector("#quickCapture").click()');
     await eventually(() => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));

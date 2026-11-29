@@ -17,9 +17,11 @@
     <label class="sr" for="qBody">Text</label>
     <textarea id="qBody" class="quick-body" placeholder="Write it down. Markdown, #tags and [[links]] work as everywhere in parc."></textarea>
     <div class="quick-foot">
-      <p id="qStatus" class="quick-status" role="status"></p>
+      <aihio-button id="qRecord" type="button" variant="outline" size="sm" disabled><span id="qRecordLabel">Dictate</span></aihio-button>
+      <aihio-button id="qCancel" type="button" variant="ghost" size="sm" hidden>Discard recording</aihio-button>
       <span class="quick-keys"><kbd id="qSaveKey">Ctrl S</kbd> save · <kbd>Esc</kbd> close</span>
       <aihio-button id="qSave" type="submit" size="sm">Save</aihio-button>
+      <p id="qStatus" class="quick-status" role="status"></p>
     </div>
   </form>
 </body></html>
