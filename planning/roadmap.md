@@ -87,7 +87,21 @@ Core Agent view (Sign in with ChatGPT, GitHub Copilot provider, read-only MCP va
 
 ### 3. Writing, Navigation & Quick Capture Craft
 
-Where daily writing happens — turning `parc-desktop` into a fast, low-friction writing environment:
+**Active milestone (2026-11-29).** Start with the small Quick Capture window: speak or type, see older context in the selected vault, then explicitly save. Reuse local stop-to-transcribe dictation; the [live transcription experiment](live-dictation.md) is separate and is not a prerequisite. No TUI work.
+
+Implementation order (one tested commit per todo; include the full Parc ID in the commit). In the project vault, `parc list todo --tag step-3` shows current status.
+
+| Order | Deliverable and check | Parc todo |
+| --- | --- | --- |
+| 1 | Dictate into Quick Capture; Stop inserts at the selection, Escape discards the recording, and only Save creates a fragment. | `01M8KKYV0YMDT3Y781MCDXEYQS` |
+| 2 | Show compact Related evidence in Quick Capture; keep typing and saving independent of recall and exclude results from a previously selected vault. | `01M8KKYV2APWT29QF9TVAGQS2E` |
+| 3 | Add Quick Capture tag/link helpers and schema-aware tag/due/priority controls; carry metadata through draft recovery and Save. | `01M8KKYV2N1E2A6GB3XB8XJPJY` |
+| 4 | Find & Replace in the active editor, independently of vault-wide Search, with Undo. | `01M8KKYV2XYZ4BRWFVEH23J1Y4` |
+| 5 | Follow validated external links; complete tags and explicitly create missing wiki-link targets without losing the draft. | `01M8KKYV35Y33PZSR2PEW6FQE9` |
+| 6 | Add formatting keys, table styling and a navigable heading outline; preserve source and Undo. | `01M8KKYV3DQ39X8J32VVR4MMGV` |
+| 7 | Split outgoing links from backlinks and show the referring line when available. | `01M8KKYV3NFBVHT275989K3508` |
+| 8 | Pin and reopen vault-scoped DSL searches, including after restart. | `01M8KKYV3XDNNGPC8NWZPQPN2A` |
+| 9 | Batch-tag, change status, archive or trash a selection; validate revisions and schemas and report partial failures. | `01M8KKYV45ASG1MCM2QEXGKZPT` |
 
 - **Elevate the Markdown editor (`editor.js`)**:
   - In-document Find & Replace (without losing fast vault-wide Search).
