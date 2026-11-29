@@ -624,6 +624,18 @@ fn test_a_conflict_names_the_current_revision() {
         ["revision"]
         .clone();
     assert_eq!(err["data"]["revision"], now);
+    let stale_delete = h.send_rpc(rpc(
+        5,
+        "fragment.delete",
+        serde_json::json!({ "id": id, "expected_revision": first }),
+    ));
+    assert_eq!(error_of(&stale_delete)["code"], -32010);
+    let reviewed_delete = h.send_rpc(rpc(
+        6,
+        "fragment.delete",
+        serde_json::json!({ "id": id, "expected_revision": now }),
+    ));
+    assert_eq!(result_of(&reviewed_delete)["deleted"], true);
 }
 
 #[test]

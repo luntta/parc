@@ -1147,6 +1147,54 @@ async function check() {
   await js('{ const q = document.querySelector("[data-current] .query"); q.value = "in:files telemetry"; q.dispatchEvent(new Event("input", { bubbles: true })); }');
   await until('document.querySelector("[data-current] .file-hit")?.textContent.includes("briefing.md")');
 
+  section('Reviewed bulk actions, partial failures and retry');
+  const pickedA = await prototype.save({ title: 'Bulk entry alpha', type: 'todo', body: 'Keep #inline', tags: ['original'] });
+  const pickedB = await prototype.save({ title: 'Bulk entry beta', body: 'Review note' });
+  await until(`!!${rowNamed('Bulk entry alpha')} && !!${rowNamed('Bulk entry beta')} && ${idle}`);
+  const selectBoth = async () => {
+    await js(`document.querySelector('#bulkToggle').click(); ${rowNamed('Bulk entry alpha')}.click(); ${rowNamed('Bulk entry beta')}.click()`);
+    await until('document.querySelector("#bulkCount").textContent === "2 selected"');
+  };
+  const reviewBulk = async op => {
+    await js('document.querySelector("#bulkReview").click()');
+    await until('document.querySelector("#bulkDialog").hasAttribute("open") && !document.querySelector("#bulkForm").hidden');
+    await js(`{ const s = document.querySelector('#bulkAction'); s.value = ${JSON.stringify(op)}; s.dispatchEvent(new Event('change')); }`);
+  };
+  const applyBulk = () => js('document.querySelector("#bulkApply").click()');
+  const finishBulk = n => until(`document.querySelector("#bulkFeedback").textContent.includes("${n} remain selected") && document.querySelector("#bulkApply").hidden && !document.querySelector("#bulkDialog").hasAttribute("aria-busy")`);
+  const closeBulk = () => js('document.querySelector("#bulkDialog").close()');
+  await js(`${rowNamed('Bulk entry alpha')}.click()`);
+  await until(`document.querySelector("[data-current] .doc-title")?.value === "Bulk entry alpha" && ${idle}`);
+  await js('document.querySelector("[data-current] .cm-content").focus()');
+  await win.webContents.insertText('Draft not reviewed');
+  await selectBoth(); await reviewBulk('archive');
+  assert.match(await js('document.querySelector("#bulkItems").textContent'), /Save or discard the open draft first/);
+  await closeBulk();
+  assert.equal((await prototype.get(pickedA.id)).archived, undefined);
+  answers.push(1);
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true }))');
+  await until(`!document.querySelector(".tab[aria-label='Bulk entry alpha, unsaved']") && ${idle}`);
+  await reviewBulk('tag');
+  await js('document.querySelector("#bulkTag").value = "triage"; document.querySelector("#bulkTag").dispatchEvent(new Event("input"))');
+  await prototype.update(pickedB.id, { tags: ['outside'] }, pickedB.revision); // changed after review
+  await applyBulk(); await finishBulk(1);
+  assert.match(await js('document.querySelector("#bulkItems").textContent'), /Changed since review/);
+  assert.deepEqual((await prototype.get(pickedA.id)).tags, ['original', 'triage']);
+  assert.deepEqual((await prototype.get(pickedB.id)).tags, ['outside']);
+  await closeBulk(); await reviewBulk('tag'); await applyBulk(); await finishBulk(0); await closeBulk();
+  assert.deepEqual((await prototype.get(pickedB.id)).tags, ['outside', 'triage']);
+  await selectBoth(); await reviewBulk('status');
+  await js('document.querySelector("#bulkStatus").value = "done"; document.querySelector("#bulkStatus").dispatchEvent(new Event("change"))');
+  await applyBulk(); await finishBulk(1);
+  assert.match(await js('document.querySelector("#bulkItems").textContent'), /Status not available/);
+  assert.equal((await prototype.get(pickedA.id)).status, 'done');
+  await closeBulk(); await reviewBulk('archive'); await applyBulk(); await finishBulk(0); await closeBulk();
+  assert.equal((await prototype.get(pickedB.id)).archived, true);
+  await selectBoth(); await reviewBulk('trash');
+  answers.push(0); await applyBulk(); await until('!document.querySelector("#bulkForm").hidden');
+  assert.equal((await prototype.get(pickedB.id)).archived, true);
+  answers.push(1); await applyBulk(); await finishBulk(0); await closeBulk();
+  const trashed = await prototype.trashList(); assert.ok([pickedA, pickedB].every(f => trashed.some(t => t.id === f.id)));
   section('Omarchy live theme');
   // Omarchy System theme: switch back to System, verify Tokyo Night tokens apply, then swap
   // themes and toggle Glassy + Rounded corners live on disk and verify the window follows immediately.

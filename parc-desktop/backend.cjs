@@ -377,7 +377,7 @@ function archive(vault, options) {
       if (typeof archived !== 'boolean') throw new Error('Invalid archive flag');
       return request('fragment.archive', { id: validId(id), archived, ...expectation(expected) });
     },
-    remove: async id => request('fragment.delete', { id: validId(id) }),     // to the vault's trash
+    remove: async (id, expected) => request('fragment.delete', { id: validId(id), ...expectation(expected) }),     // to the vault's trash
     trashList: () => request('trash.list', {}),
     trashPurge: async id => request('trash.purge', id != null ? { id: validId(id) } : {}),
     untrash: async id => request('trash.restore', { id: validId(id) }),

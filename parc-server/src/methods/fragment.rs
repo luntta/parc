@@ -253,7 +253,9 @@ pub fn update(vault: &Path, params: Value) -> Result<Value, RpcError> {
     }
 
     let mut writer = write::writer(vault);
-    let frag = writer.update(frag).map_err(map_parc_error)?;
+    let frag = writer
+        .update_if_revision(frag, p.expected_revision.as_deref())
+        .map_err(map_parc_error)?;
     Ok(write::with_warnings(saved_json(&frag)?, &mut writer))
 }
 
@@ -307,16 +309,9 @@ pub struct ArchiveParams {
 /// Archive or unarchive: archived fragments leave default searches but stay in the vault.
 pub fn archive(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let p: ArchiveParams = extract_params(params)?;
-    if let Some(expected) = &p.expected_revision {
-        let (current, revision) =
-            fragment::read_with_revision(vault, &p.id).map_err(map_parc_error)?;
-        if *expected != revision {
-            return Err(conflict(&current, &revision));
-        }
-    }
     let mut writer = write::writer(vault);
     let frag = writer
-        .set_archived(&p.id, p.archived)
+        .set_archived_if_revision(&p.id, p.archived, p.expected_revision.as_deref())
         .map_err(map_parc_error)?;
     Ok(write::with_warnings(saved_json(&frag)?, &mut writer))
 }
@@ -324,12 +319,17 @@ pub fn archive(vault: &Path, params: Value) -> Result<Value, RpcError> {
 #[derive(Deserialize)]
 pub struct DeleteParams {
     pub id: String,
+    pub expected_revision: Option<String>,
 }
 
 pub fn delete(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let p: DeleteParams = extract_params(params)?;
     let mut writer = write::writer(vault);
-    let deleted = writer.delete(&p.id).map_err(map_parc_error)?;
+    let deleted = match p.expected_revision {
+        Some(expected) => writer.delete_if_revision(&p.id, &expected),
+        None => writer.delete(&p.id),
+    }
+    .map_err(map_parc_error)?;
     let result = serde_json::json!({
         "id": deleted.id,
         "deleted": true,

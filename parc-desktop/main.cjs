@@ -509,6 +509,29 @@ else app.whenReady().then(() => {
     await store(p).remove(id);
     return { deleted: true };
   }, deletedFragment);
+  // Unlike Inbox's quiet discard, arbitrary reviewed fragments require one
+  // native confirmation for this exact set. There is no unconfirmed bulk delete.
+  handle('trash-reviewed', async function (items) {
+    if (!Array.isArray(items) || !items.length || items.length > 200 ||
+        items.some(r => !r || typeof r.id !== 'string' || typeof r.revision !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(r.id) || !/^[0-9a-f]{16}$/.test(r.revision) || typeof r.vault !== 'string'))
+      throw new Error('Invalid reviewed selection');
+    for (const r of items) store(r.vault);
+    const { response } = await dialog.showMessageBox(this, {
+      type: 'warning', message: `Move ${items.length} selected fragment${items.length === 1 ? '' : 's'} to the trash?`,
+      detail: `Vaults: ${[...new Set(items.map(r => label(r.vault)))].join(', ')}. Restore individual fragments from Trash.`,
+      buttons: ['Cancel', 'Move to trash'], defaultId: 0, cancelId: 0
+    });
+    if (response !== 1) return null;
+    const results = [];
+    for (const r of items) {
+      try {
+        const res = await store(r.vault).remove(r.id, r.revision);
+        results.push(res);
+        if (this === window && res.deleted) await watcher.recordOwn(r.vault, fragmentFile(r.id)).catch(() => {});
+      } catch (err) { results.push({ error: err.message }); }
+    }
+    return results;
+  });
   handle('trash-list', p => store(p).trashList());
   handle('trash-purge', async function (p, id = null, title = '') {
     const single = id != null;

@@ -43,9 +43,14 @@
           <span id="count"></span>
         </div>
         <button type="button" id="openOnly" class="chip" aria-pressed="false" title="Show only open work: hide done, closed and archived fragments"><i data-icon="ring" class="icon"></i>Open</button>
+        <button type="button" id="bulkToggle" class="chip" aria-pressed="false" title="Select fragments for a bulk action">Select</button>
         <aihio-dropdown id="listView" class="list-view" align="end">
           <aihio-button slot="trigger" variant="ghost" size="icon" aria-label="Group and sort the list" title="Group and sort the list"><i data-icon="sort" class="icon"></i></aihio-button>
         </aihio-dropdown>
+      </div>
+      <div id="bulkBar" class="bulk-bar" hidden>
+        <span id="bulkCount" role="status">0 selected</span>
+        <aihio-button id="bulkReview" size="sm" variant="outline" disabled>Review…</aihio-button>
       </div>
       <p id="empty">Opening vault…</p>
       <ul id="recent" aria-labelledby="listHeading"></ul>
@@ -146,6 +151,27 @@
       </section>
     </div>
   </template>
+
+  <aihio-dialog id="bulkDialog">
+    <aihio-dialog-header>
+      <aihio-dialog-title>Review bulk action</aihio-dialog-title>
+      <aihio-dialog-description id="bulkSummary">Only selected fragments are affected.</aihio-dialog-description>
+    </aihio-dialog-header>
+    <div id="bulkForm" class="bulk-fields">
+      <label>Action<select id="bulkAction" class="vs-select">
+        <option value="tag">Add tag</option><option value="status">Change status</option>
+        <option value="archive">Archive</option><option value="trash">Move to trash</option>
+      </select></label>
+      <label id="bulkTagLabel">Tag<input id="bulkTag" class="vs-input" maxlength="101" placeholder="e.g. follow-up" list="tagOptions"></label>
+      <label id="bulkStatusLabel" hidden>Status<select id="bulkStatus" class="vs-select"></select></label>
+    </div>
+    <ul id="bulkItems" class="bulk-items"></ul>
+    <p id="bulkFeedback" role="status"></p>
+    <aihio-dialog-footer>
+      <aihio-button variant="outline" commandfor="bulkDialog" command="--close">Close</aihio-button>
+      <aihio-button id="bulkApply" disabled>Apply</aihio-button>
+    </aihio-dialog-footer>
+  </aihio-dialog>
 
   <aihio-dialog id="pinDialog">
     <aihio-dialog-header>

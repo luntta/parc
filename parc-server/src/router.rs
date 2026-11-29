@@ -168,6 +168,10 @@ pub fn map_parc_error(e: parc_core::ParcError) -> RpcError {
         // value the schema refuses, an unknown type, a pre-hook veto, a
         // fragment that doesn't exist, an ID prefix that names several, a
         // query that doesn't parse. The client can correct these.
+        ParcError::RevisionConflict {
+            updated_at,
+            revision,
+        } => RpcError::conflict(&updated_at, &revision),
         ParcError::ValidationError(_)
         | ParcError::SchemaNotFound(_)
         | ParcError::FragmentNotFound(_)

@@ -11,6 +11,7 @@ import { typeView, dragging } from './board.js';
 import { relatedPanel } from './related.js';
 import { workspace, FRAGMENT } from './tabs.js';
 import { agentChat } from './agent.js';
+import { bulkActions } from './bulk-actions.js';
 import { pinnedSearches } from './pinned-searches.js';
 import { sidebarList } from './sidebar.js';
 import { renderTrashView, renderDoctorView, pulseDailySections } from './views.js';
@@ -726,7 +727,7 @@ function closeVault(p = scope) {
     const res = await api.closeVault(p);
     if (!res?.closed) return;
     const oldName = name(p);
-    vaults = res.vaults;
+    bulk.reset(); vaults = res.vaults;
     schemas.delete(p); outside.delete(p);
     for (const d of docTabs()) if (d.opened?.vault === p && !d.dirty) ws.remove(d);
     for (const v of viewTabs()) if (v.view === 'history' && v.target?.vault === p) ws.remove(v);
@@ -759,6 +760,7 @@ function switchScope(target) {
     if (seq !== scopeSeq) return;
     await loadSchemas((scope ? [scope] : vaults.map(v => v.path)).filter(p => !schemas.has(p)));
     if (seq !== scopeSeq) return;
+    if (old !== scope) bulk.reset();
     remember.set(SCOPE, scope);
     for (const d of docTabs()) {
       if (!d.opened && !d.dirty && !enabledTypes(destination(d)).some(s => s.name === d.fresh.type)) d.fresh = { ...blankCapture(d), tags: d.fresh.tags };
@@ -915,7 +917,9 @@ function sideRow(r, { created = false, mark = 'type' } = {}) {
   if (r.archived) b.dataset.archived = '';
   if (isOpenHere(r)) b.setAttribute('aria-current', 'page');
   else if (tabOf(r)) b.dataset.open = ''; // open in another tab
-  rowEvents(b, r);
+  if (bulk.active) {
+    lead.replaceWith(el('span', 'lead bulk-check')); bulk.attach(b, r);
+  } else rowEvents(b, r);
   return b;
 }
 const sideItem = (r, options) => { const li = el('li'); li.append(sideRow(r, options)); return li; };
@@ -1054,6 +1058,25 @@ const sidebar = sidebarList($('recent'), {
   currentKey: () => cur()?.opened ? key(cur().opened) : null,
   currentType: () => tab?.kind === 'view' && tab.view === 'type' ? tab.viewType : null,
   isOpenTab: k => docTabs().some(d => d.opened && key(d.opened) === k)
+});
+const bulk = bulkActions({
+  $, el, key, name, api, list, status, cleanError, busy: () => blocking() || phase === 'loading',
+  statuses: r => schemas.get(r.vault)?.find(s => s.name === r.type)?.fields.find(f => f.name === 'status' && f.kind === 'enum')?.values || [],
+  isDirty: r => { const d = tabOf(r); return !!(d?.dirty || d?.saving); },
+  async refresh(saved, op) {
+    const touched = new Map();
+    for (const r of saved) {
+      if (!touched.has(r.vault)) touched.set(r.vault, []);
+      touched.get(r.vault).push(r.id);
+      const d = tabOf(r);
+      if (op === 'trash') {
+        if (d && !d.dirty) ws.remove(d);
+        for (const v of viewTabs()) if (v.view === 'history' && key(v.target) === key(r)) ws.remove(v);
+      } else if (d && !d.dirty) await refreshDoc(d);
+    }
+    for (const [vault, ids] of touched) await refreshRows(vault, ids);
+    if (touched.size) refreshViews(true);
+  }
 });
 function list() {
   const shown = ordered(visible()), narrowed = !!filterText.trim() || openOnly;
@@ -2647,7 +2670,7 @@ for (const b of $('sidebar').querySelectorAll('[data-view]')) {
   b.onclick = e => b.dataset.view === 'capture' ? newCapture() : action(() => openView(b.dataset.view, { how: clickHow(e) }));
 }
 document.addEventListener('keydown', e => {
-  if (goTo.isOpen || $('pinDialog').hasAttribute('open') || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
+  if (goTo.isOpen || $('bulkDialog').hasAttribute('open') || $('pinDialog').hasAttribute('open') || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
   if (e.key === 'Escape' && phase === 'recording') return voice.stop(true);
   const ctrl = (e.metaKey || e.ctrlKey) && !e.altKey, k = e.key.toLowerCase();
   if (cur() && !e.shiftKey && !e.isComposing &&

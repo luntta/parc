@@ -17,6 +17,12 @@ pub enum ParcError {
     #[error("schema not found for type: {0}")]
     SchemaNotFound(String),
 
+    #[error("fragment changed since it was read")]
+    RevisionConflict {
+        updated_at: String,
+        revision: String,
+    },
+
     #[error("validation error: {0}")]
     ValidationError(String),
 

@@ -101,16 +101,53 @@ impl Writer {
     }
 
     /// Save changes to an existing fragment. Sets `updated_at` to now.
-    pub fn update(&mut self, mut fragment: Fragment) -> Result<Fragment, ParcError> {
+    pub fn update(&mut self, fragment: Fragment) -> Result<Fragment, ParcError> {
+        self.update_if_revision(fragment, None)
+    }
+
+    pub fn update_if_revision(
+        &mut self,
+        mut fragment: Fragment,
+        expected: Option<&str>,
+    ) -> Result<Fragment, ParcError> {
         fragment.updated_at = Utc::now();
-        self.rewrite(fragment)
+        self.rewrite_checked(fragment, expected)
     }
 
     /// [`Writer::update`] without touching `updated_at`: for changes parc
     /// makes on the user's behalf, such as renaming a status in every
     /// fragment of a type, which shouldn't make them look freshly edited.
     fn rewrite(&mut self, fragment: Fragment) -> Result<Fragment, ParcError> {
+        self.rewrite_checked(fragment, None)
+    }
+
+    fn read_expected(&self, id: &str, expected: &str) -> Result<Fragment, ParcError> {
+        let (current, revision) = fragment::read_with_revision(&self.vault, id)?;
+        if expected != revision {
+            return Err(ParcError::RevisionConflict {
+                updated_at: current.updated_at.to_rfc3339(),
+                revision,
+            });
+        }
+        Ok(current)
+    }
+
+    // Recheck after pre-hooks: another process (or a hook) can change the file
+    // between the original review and the write.
+    fn check_revision(&self, id: &str, expected: Option<&str>) -> Result<(), ParcError> {
+        if let Some(revision) = expected {
+            self.read_expected(id, revision)?;
+        }
+        Ok(())
+    }
+
+    fn rewrite_checked(
+        &mut self,
+        fragment: Fragment,
+        expected: Option<&str>,
+    ) -> Result<Fragment, ParcError> {
         let fragment = self.prepare_update(&fragment)?;
+        self.check_revision(&fragment.id, expected)?;
         fragment::write_fragment(&self.vault, &fragment)?;
         self.index(&fragment)?;
         self.post_hooks(HookEvent::PostUpdate, &fragment);
@@ -211,8 +248,23 @@ impl Writer {
     /// Move a fragment to the trash. Returns the fragment as it was.
     pub fn delete(&mut self, id_or_prefix: &str) -> Result<Fragment, ParcError> {
         let fragment = fragment::read_fragment(&self.vault, id_or_prefix)?;
+        self.delete_reviewed(fragment, None)
+    }
+
+    /// Trash only the reviewed revision, even if a pre-delete hook edits the file.
+    pub fn delete_if_revision(&mut self, id: &str, expected: &str) -> Result<Fragment, ParcError> {
+        let fragment = self.read_expected(id, expected)?;
+        self.delete_reviewed(fragment, Some(expected))
+    }
+
+    fn delete_reviewed(
+        &mut self,
+        fragment: Fragment,
+        expected: Option<&str>,
+    ) -> Result<Fragment, ParcError> {
         // Pre-delete hooks can veto the delete; their output is ignored.
         self.pre_hooks(HookEvent::PreDelete, &fragment)?;
+        self.check_revision(&fragment.id, expected)?;
         fragment::delete_fragment(&self.vault, &fragment.id)?;
         index::remove_from_index(self.conn()?, &fragment.id)?;
         self.post_hooks(HookEvent::PostDelete, &fragment);
@@ -506,7 +558,19 @@ impl Writer {
         id_or_prefix: &str,
         archived: bool,
     ) -> Result<Fragment, ParcError> {
-        let mut fragment = fragment::read_fragment(&self.vault, id_or_prefix)?;
+        self.set_archived_if_revision(id_or_prefix, archived, None)
+    }
+
+    pub fn set_archived_if_revision(
+        &mut self,
+        id_or_prefix: &str,
+        archived: bool,
+        expected: Option<&str>,
+    ) -> Result<Fragment, ParcError> {
+        let mut fragment = match expected {
+            Some(revision) => self.read_expected(id_or_prefix, revision)?,
+            None => fragment::read_fragment(&self.vault, id_or_prefix)?,
+        };
         if archived {
             fragment
                 .extra_fields
@@ -514,7 +578,7 @@ impl Writer {
         } else {
             fragment.extra_fields.remove("archived");
         }
-        self.update(fragment)
+        self.update_if_revision(fragment, expected)
     }
 
     /// Convert a fragment to another type. See [`fragment::apply_promotion`].
@@ -1407,6 +1471,46 @@ mod tests {
             .join(&note.id)
             .join("incoming.txt")
             .exists());
+    }
+
+    #[test]
+    fn reviewed_writes_recheck_the_file_after_pre_hooks() {
+        struct OutsideEdit(PathBuf);
+        impl HookRunner for OutsideEdit {
+            fn run_pre_hook(
+                &self,
+                _: &HookScript,
+                f: &Fragment,
+            ) -> Result<Option<Fragment>, ParcError> {
+                let mut other = fragment::read_fragment(&self.0, &f.id)?;
+                other.body.push_str("newer text\n");
+                fragment::write_fragment(&self.0, &other)?;
+                Ok(None)
+            }
+            fn run_post_hook(&self, _: &HookScript, _: &Fragment) -> Result<(), ParcError> {
+                Ok(())
+            }
+        }
+        let (_tmp, vault) = vault_with_hooks();
+        let f = Writer::new(&vault, Recorder::default())
+            .create(new_note(&vault, "Reviewed"))
+            .unwrap();
+        let mut w = Writer::new(&vault, OutsideEdit(vault.clone()));
+        for op in ["update", "archive", "trash"] {
+            let (before, rev) = fragment::read_with_revision(&vault, &f.id).unwrap();
+            let result = match op {
+                "update" => w.update_if_revision(before.clone(), Some(&rev)),
+                "archive" => w.set_archived_if_revision(&f.id, true, Some(&rev)),
+                _ => w.delete_if_revision(&f.id, &rev),
+            };
+            assert!(matches!(result, Err(ParcError::RevisionConflict { .. })));
+            let after = fragment::read_fragment(&vault, &f.id).unwrap();
+            assert_eq!(
+                after.body.trim_start_matches('\n'),
+                format!("{}newer text\n", before.body.trim_start_matches('\n'))
+            );
+            assert!(!after.extra_fields.contains_key("archived"));
+        }
     }
 
     /// A pre-hook that returns `rewrite(fragment)` for fragments titled "Hooked".

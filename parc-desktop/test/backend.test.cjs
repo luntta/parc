@@ -117,7 +117,9 @@ test('typed capture, field edits, stale-write conflicts and vault links', async 
   assert.equal((await store.archive(task.id, true, shipped.revision)).archived, true);
   assert.equal((await store.list()).find(r => r.id === task.id).archived, true);
   const back = await store.archive(task.id, false);
-  await store.remove(task.id);
+  assert.equal((await store.remove(task.id, task.revision)).conflict, true);
+  assert.equal((await store.get(task.id)).revision, back.revision);
+  await store.remove(task.id, back.revision);
   await assert.rejects(store.get(task.id));
   assert.equal((await store.untrash(task.id)).revision, back.revision);
   const versions = await store.history(task.id);

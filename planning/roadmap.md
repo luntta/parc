@@ -83,13 +83,11 @@ Recall and Step 3 updated 2026-11-29; other sections last reviewed 2026-11-26.
 
 Core Agent view (Sign in with ChatGPT, GitHub Copilot provider, read-only MCP vault tools, saved chats) is done (see `## Done` above). Follow-up workflow enhancements (saving answers to the vault, context pruning, additional providers) are tracked under **Step 4** below.
 
-## Next
-
 ### 3. Writing, Navigation & Quick Capture Craft
 
-**Active milestone (2026-11-29).** Start with the small Quick Capture window: speak or type, see older context in the selected vault, then explicitly save. Reuse local stop-to-transcribe dictation; the [live transcription experiment](live-dictation.md) is separate and is not a prerequisite. No TUI work.
+**Done — 2026-11-29.** All nine desktop todos were implemented in separate commits. Quick Capture uses local stop-to-transcribe dictation; the [live transcription experiment](live-dictation.md) remains separate. No TUI changes.
 
-Quick Capture now supports local dictation, a two-result Related strip, tag and link helpers, and schema-aware metadata (items 1–3). The editor now supports Find & Replace, external links, tag completion and creating missing wiki-link targets (items 4–5). Formatting shortcuts, GFM table styling and the heading outline are implemented (item 6). Saved fragments now separate outgoing links from backlinks and show the referring line when available (item 7). Sidebar pins reopen saved DSL searches in their original scope (item 8). Next: reviewed bulk actions (item 9). In the project vault, `parc list todo --tag step-3` shows current status. Commit each tested todo separately with its full Parc ID.
+Quick Capture now supports local dictation, a two-result Related strip, tag and link helpers, and schema-aware metadata (items 1–3). The editor now supports Find & Replace, external links, tag completion and creating missing wiki-link targets (items 4–5). Formatting shortcuts, GFM table styling and the heading outline are implemented (item 6). Saved fragments now separate outgoing links from backlinks and show the referring line when available (item 7). Sidebar pins reopen saved DSL searches in their original scope (item 8). Reviewed sidebar selections support tagging, status changes, archive and trash; conflicts and skipped items stay selected for retry (item 9). In the project vault, `parc list todo --tag step-3` shows the completed todos.
 
 | Order | Deliverable and check | Parc todo |
 | --- | --- | --- |
@@ -103,14 +101,7 @@ Quick Capture now supports local dictation, a two-result Related strip, tag and 
 | 8 | Pin and reopen vault-scoped DSL searches, including after restart. | `01M8KKYV3XDNNGPC8NWZPQPN2A` |
 | 9 | Batch-tag, change status, archive or trash a selection; validate revisions and schemas and report partial failures. | `01M8KKYV45ASG1MCM2QEXGKZPT` |
 
-- **Elevate the Markdown editor (`editor.js`)**:
-  - In-document Find & Replace (without losing fast vault-wide Search).
-  - Clickable external links (`http:`/`https:`/`mailto:` validated via a narrow `open-external` IPC).
-  - `#tag` autocomplete in the body and `[[Create new…]]` when typing a wiki-link that doesn't exist yet.
-  - Formatting shortcuts & ergonomics: `Ctrl+B` bold, `Ctrl+I` italic, ``Ctrl+` `` code, `Ctrl+L` toggle checkbox, `Tab`/`Shift+Tab` list indent, GFM table styling, and a toggleable heading **Outline** for long notes.
-- **Backlinks with context**: split outgoing links vs. incoming **Backlinks** under the editor, showing the quoting line/snippet from each fragment that links here.
-- **First-class Quick Capture (`capture.html`, `capture.js`)**: add **Dictate**, `#tag` / `[[link]]` helpers, quick tag/due/priority controls, and a compact **Related** strip so `Super+N` → capture/speak → see older context → save works in one stroke.
-- **Saved Searches & Bulk Actions**: pin frequent DSL queries in the sidebar as smart views (e.g. `due:this-week`, `type:todo priority:high`), and multi-select fragments to batch-tag, batch-archive, change status, or trash.
+## Next
 
 ### 4. Agent & Dictation Loop
 

@@ -73,7 +73,7 @@ Batch requests are supported — send a JSON array of requests, receive a JSON a
 | `-32601` | Method not found | Unknown method name |
 | `-32602` | Invalid params | Missing or wrong parameter types, unknown schema type, a value the schema rejects, or a `pre-*` hook that refused the write |
 | `-32603` | Internal error | Core library error (fragment not found, index error, etc.) |
-| `-32010` | Conflict | `fragment.update` or `fragment.archive` named an `expected_revision` (or `expected_updated_at`) the fragment on disk no longer has. `data.updated_at` is the current one |
+| `-32010` | Conflict | `fragment.update`, `fragment.archive` or `fragment.delete` named an `expected_revision` (or `expected_updated_at`) the fragment on disk no longer has. `data.updated_at` is the current one |
 
 Internal errors include `data` with the error message string.
 
@@ -147,9 +147,9 @@ Returns the updated fragment object.
 
 ### fragment.delete
 
-Soft-delete a fragment (moves to trash).
+Soft-delete a fragment (moves to trash). An optional revision refuses to trash a file that changed after review.
 
-**Params:** `{ "id": "<id-or-prefix>" }`
+**Params:** `{ "id": "<id-or-prefix>", "expected_revision": "<optional>" }`
 
 **Result:** `{ "id": "<full-id>", "deleted": true }`
 
