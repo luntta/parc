@@ -1418,13 +1418,17 @@ body.quick { display: block; background: var(--aihio-color-page-bg); }
 #quick { display: flex; flex-direction: column; height: 100dvh; padding: .75rem 1rem .75rem; gap: .5rem; }
 .quick-head { display: flex; gap: .75rem; }
 .quick-pick { display: inline-flex; align-items: center; gap: .375rem; color: var(--muted); font-size: var(--aihio-font-size-badge); }
-.quick-pick select {
+.quick-pick select, .quick-fields input {
   height: 1.875rem; max-width: 12rem; padding: 0 .5rem; border: 1px solid var(--aihio-color-field-border);
   border-radius: var(--aihio-radius-interactive-compact); background: var(--aihio-color-page-bg); color: var(--aihio-color-page-fg); font-size: var(--aihio-font-size-badge);
 }
 .quick-title, .quick-body { width: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--aihio-color-page-fg); resize: none; }
 .quick-title { font-size: var(--aihio-font-size-xl, 1.25rem); font-weight: var(--aihio-font-weight-heading); }
 .quick-body { flex: 1; min-height: 0; font-size: .9375rem; line-height: 1.6; }
+.quick-fields { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+.quick-fields input:not([type=date]) { width: 9rem; }
+.quick-fields input[type=date] { font: inherit; }
+.quick-suggestions { position: static; min-width: 0; max-width: none; max-height: min(25vh, 7.5rem); overflow: auto; font-size: var(--aihio-font-size-body-sm); }
 .quick-related { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 1rem; max-height: min(32vh, 9rem); overflow: auto; padding: .375rem .5rem 0 0; border-top: 1px solid var(--rule); }
 .quick-related[data-count="0"] { display: none; }
 .quick-related .section-label { margin: .375rem 0 0; font-size: var(--aihio-font-size-badge); color: var(--muted); }

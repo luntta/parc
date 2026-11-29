@@ -448,6 +448,43 @@ async function check() {
   finally { slow.release(); }
   const linkedCapture = (await other.list()).find(r => r.title === 'Reference from Quick Capture');
   assert.ok((await other.get(linkedCapture.id)).body.includes(`[[${old.id}]]`));
+  section('Quick capture helpers and schema fields');
+  await reopenQuick();
+  await switchQuick(path.join(dir, 'prototype', '.parc'));
+  const qfield = (id, value, event = 'input') => qjs(`{ const f = document.getElementById(${JSON.stringify(id)}); f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event(${JSON.stringify(event)}, { bubbles:true })); }`);
+  const qkey = key => qjs(`document.querySelector('#qBody').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true }))`);
+  const options = 'document.querySelector("#qSuggestions")';
+  await quntil('!document.querySelector("#qType").disabled');
+  await qjs('document.querySelector("#qBody").focus()'); await setQBody('Choose #fer');
+  await quntil(`!${options}.hidden && ${options}.textContent.includes("#ferry")`);
+  await qkey('Tab'); assert.equal(await qjs('document.querySelector("#qBody").value'), 'Choose #ferry');
+  await setQBody('Choose #ferry [[Ferry desk');
+  await quntil(`!${options}.hidden && ${options}.firstChild.textContent.includes("Ferry desk")`);
+  await qkey('Enter'); assert.equal(await qjs('document.querySelector("#qBody").value'), `Choose #ferry [[${ferry.id}]]`);
+  await setQBody('[[Old obs'); await switchQuick(second);
+  await quntil('!document.querySelector("#qType").disabled');
+  await qjs('document.querySelector("#qBody").focus()');
+  await setQBody('[[Ferry desk'); await delay(200); assert.ok(await qjs(`${options}.hidden`));
+  await setQBody('[[Old obs'); await quntil(`!${options}.hidden`);
+  await qkey('Escape'); assert.ok(await qjs(`${options}.hidden`)); // dismiss suggestions, not the draft
+  await setQBody('See [[Old obs'); await quntil(`!${options}.hidden`); await qkey('Tab');
+  await qfield('qType', 'todo', 'change');
+  await qfield('qPriority', 'high'); await qfield('qDue', '2027-01-15'); await qfield('qTags', 'Inbox #follow-up inbox');
+  await qfield('qType', 'note', 'change');
+  assert.ok(await qjs('document.querySelector("#qPriority").parentElement.hidden && document.querySelector("#qDue").parentElement.hidden'));
+  await qfield('qType', 'todo', 'change');
+  assert.equal(await qjs('document.querySelector("#qPriority").value + document.querySelector("#qDue").value'), '');
+  await qfield('qPriority', 'high'); await qfield('qDue', '2027-01-15');
+  await qfield('qTitle', 'Call about observation');
+  quick.close(); await eventually(() => quick.isDestroyed());
+  await js('document.querySelector("#quickCapture").click()');
+  await eventually(async () => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
+  await quntil('document.querySelector("#qPriority")?.value === "high"');
+  assert.deepEqual(await qjs('["qVault","qType","qTags","qDue"].map(id => document.getElementById(id).value)'), [second,'todo','inbox follow-up','2027-01-15']);
+  await qjs(saveKey); await eventually(() => quick.isDestroyed());
+  const captured = await other.get((await other.list()).find(r => r.title === 'Call about observation').id);
+  assert.equal(captured.due, '2027-01-15'); assert.equal(captured.priority, 'high');
+  assert.deepEqual(captured.tags.sort(), ['follow-up','inbox']); assert.ok(captured.body.includes(`[[${old.id}]]`));
   section('Settings: theme, meaning model, capture command, dictation');
   // Settings: a theme shows as soon as it is picked; Cancel puts the saved one back.
   await js('document.querySelector("[data-view=capture]").click()'); await until(idle);

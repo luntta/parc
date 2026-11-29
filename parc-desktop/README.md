@@ -109,6 +109,8 @@ Archived fragments stay out of these views, as they do in default searches.
 
 Related notes from the selected vault appear as you write or finish dictating. Select a title to read it in place; **Link** inserts its reference into your draft. You don't have to wait for a match to save.
 
+Type `#` for tags or `[[` for fragments from that vault. Use the arrow keys to choose, Tab or Enter to insert, and Escape to dismiss suggestions. For tags outside the body use the **Tags** field (space-separated). **Due** and **Priority** appear only when the type declares them. These choices survive reopening the draft; switching types or vaults keeps only compatible field values.
+
 A small window over whatever you're doing: pick a vault and fragment type, write, then Ctrl+S to save and close. **Dictate** uses the local model and language from Settings. **Stop & transcribe** inserts the transcript at the text selection for review; Escape during recording discards only the recording. If the mic or model is unavailable you can still type. Outside recording, Esc asks before dropping text; text in progress is kept if the window closes some other way. Open it from the sidebar, from Go to…, with a global shortcut set in **Settings** (for example `CommandOrControl+Shift+Space`), or by launching the app with `--capture`:
 
 ```sh
