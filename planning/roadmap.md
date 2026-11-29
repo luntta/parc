@@ -1,6 +1,6 @@
 # Roadmap: what's next
 
-Recall updated 2026-11-29; other sections last reviewed 2026-11-26.
+Recall and Step 3 updated 2026-11-29; other sections last reviewed 2026-11-26.
 
 ## Done
 
@@ -89,7 +89,7 @@ Core Agent view (Sign in with ChatGPT, GitHub Copilot provider, read-only MCP va
 
 **Active milestone (2026-11-29).** Start with the small Quick Capture window: speak or type, see older context in the selected vault, then explicitly save. Reuse local stop-to-transcribe dictation; the [live transcription experiment](live-dictation.md) is separate and is not a prerequisite. No TUI work.
 
-Implementation order (one tested commit per todo; include the full Parc ID in the commit). In the project vault, `parc list todo --tag step-3` shows current status.
+Quick Capture now supports local dictation and a two-result Related strip (items 1–2). Next: capture helpers and metadata (item 3). In the project vault, `parc list todo --tag step-3` shows current status. Commit each tested todo separately with its full Parc ID.
 
 | Order | Deliverable and check | Parc todo |
 | --- | --- | --- |

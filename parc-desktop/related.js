@@ -16,11 +16,9 @@ function el(tag, className = '', text) {
 }
 function smallButton(label, onClick) {
   const b = document.createElement('aihio-button');
-  b.setAttribute('variant', 'ghost'); b.setAttribute('size', 'sm'); b.append(label); b.onclick = onClick;
+  b.setAttribute('type', 'button'); b.setAttribute('variant', 'ghost'); b.setAttribute('size', 'sm'); b.append(label); b.onclick = onClick;
   return b;
 }
-// What a request depends on: the words, not their spacing or punctuation.
-const words = text => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
 const keyOf = s => JSON.stringify([s.vault, s.id]);
 
 /** Why a source was returned, in a few words. */
@@ -55,7 +53,7 @@ export function excerpt({ text, column, ranges }) {
  * recall(vault, params) and note(vault, id): the backend. open(source), link(source): the two actions.
  * date(iso): how to show when a source was written.
  */
-export function relatedPanel(host, { seed, recall, note, open, link, date }) {
+export function relatedPanel(host, { seed, recall, note, open, link, date, limit = LIMIT }) {
   const list = host.querySelector('.related-list'), empty = host.querySelector('.related-empty');
   let timer = 0, since = 0, asked = 0, floor = 0, lastKey = null, items = [];
 
@@ -64,19 +62,21 @@ export function relatedPanel(host, { seed, recall, note, open, link, date }) {
     clearTimeout(timer); since = 0;
     const s = seed();
     if (!s) return;
-    const w = words(s.text), key = JSON.stringify([s.vaults, s.vault, s.id, w, s.tags]);
+    // # and [[ ]] change recall evidence even when the words stay the same.
+    const key = JSON.stringify([s.vaults, s.vault, s.id, s.text, s.tags]);
     if (key === lastKey) return;
     lastKey = key;
     const mine = ++asked;
-    if (!w && !s.tags.length && !s.id) return show(mine, [], 'blank');
+    if (!/[\p{L}\p{N}]/u.test(s.text) && !s.tags.length && !s.id) return show(mine, [], 'blank');
     const replies = await Promise.all(s.vaults.map(vault => {
-      const params = { text: s.text, tags: s.tags, limit: LIMIT };
+      const params = { text: s.text, tags: s.tags, limit };
       if (s.id && s.vault === vault) params.id = s.id;
       return recall(vault, params).then(r => r.sources.map(source => ({ ...source, vault })), () => null);
     }));
     // When every vault failed, keep what is shown and ask again next time.
-    if (replies.every(r => r === null)) { if (lastKey === key) lastKey = null; return; }
-    const sources = replies.flatMap(r => r || []).sort((a, b) => b.score - a.score).slice(0, LIMIT);
+    if (mine !== asked || mine <= floor) return;
+    if (replies.every(r => r === null)) { lastKey = null; return; }
+    const sources = replies.flatMap(r => r || []).sort((a, b) => b.score - a.score).slice(0, limit);
     show(mine, sources, 'none');
   }
 
@@ -127,9 +127,8 @@ export function relatedPanel(host, { seed, recall, note, open, link, date }) {
     if (!i.open || i.loaded) return;
     i.loaded = true;
     const body = el('div', 'rel-body', 'Reading…'), actions = el('div', 'rel-actions');
-    actions.append(
-      smallButton('Link', () => link(i.source)),
-      smallButton('Open', () => open(i.source)));
+    actions.append(smallButton('Link', () => link(i.source)));
+    if (open) actions.append(smallButton('Open', () => open(i.source)));
     i.more.replaceChildren(body, actions);
     try {
       const full = await note(i.source.vault, i.source.id);

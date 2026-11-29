@@ -16,6 +16,11 @@
     <input id="qTitle" class="quick-title" type="text" placeholder="Title (optional)" autocomplete="off">
     <label class="sr" for="qBody">Text</label>
     <textarea id="qBody" class="quick-body" placeholder="Write it down. Markdown, #tags and [[links]] work as everywhere in parc."></textarea>
+    <aside id="qRelated" class="quick-related" aria-labelledby="qRelatedTitle" data-count="0">
+      <h2 class="section-label" id="qRelatedTitle">Related</h2>
+      <ul class="related-list"></ul>
+      <p class="related-empty" hidden></p>
+    </aside>
     <div class="quick-foot">
       <aihio-button id="qRecord" type="button" variant="outline" size="sm" disabled><span id="qRecordLabel">Dictate</span></aihio-button>
       <aihio-button id="qCancel" type="button" variant="ghost" size="sm" hidden>Discard recording</aihio-button>

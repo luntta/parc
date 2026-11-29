@@ -28,10 +28,15 @@ const argAfter = flag => { const args = lastArgs(); return args[args.indexOf(fla
 const second = path.join(dir, 'Research', '.parc');
 fs.writeFileSync(path.join(dir, 'vaults.json'), JSON.stringify([second]));
 const backend = require('../backend.cjs'), { archive } = backend;
-let unavailable = false;
+let unavailable = false, holdQuickReply;
 backend.archive = (...args) => {
-  const db = archive(...args), list = db.list;
+  const db = archive(...args), list = db.list, recall = db.recall;
   db.list = (...params) => unavailable ? Promise.reject(new Error('Simulated temporary vault failure')) : list(...params);
+  db.recall = async params => {
+    const reply = await recall(params);
+    if (params.limit === 2 && holdQuickReply) await holdQuickReply(args[0]);
+    return reply;
+  };
   return db;
 };
 // Native dialogs would block the run: each one must be expected, with the button index to press.
@@ -385,6 +390,8 @@ async function check() {
   assert.equal(await qjs('body.value'), 'Keep old.');
   await qjs(record); await quntil(recording); await delay(1100); await qjs(record);
   await quntil('body.value === "Keep Synthetic transcript." && !body.readOnly');
+  await quntil('[...document.querySelectorAll("#qRelated .rel-title")].some(t => t.textContent === "Ferry desk")');
+  assert.equal(await qjs('document.activeElement === body'), true);
   assert.ok(!(await prototype.list()).some(r => r.title === 'Ferry timetable as a widget'));
   await qjs(saveKey);
   await eventually(async () => quick.isDestroyed());
@@ -401,7 +408,46 @@ async function check() {
   answers.push(1); // Don’t save
   await quick.webContents.executeJavaScript('const q = document.querySelector("#qBody"); q.value = "discard this"; q.dispatchEvent(new Event("input")); q.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
   await eventually(() => quick.isDestroyed());
-  await reopenQuick(); quick.close(); // the discarded capture must not be restored either
+  await reopenQuick(); // the discarded capture must not be restored either
+  section('Quick capture Related: restore, switch vaults, link, save without waiting');
+  const setQBody = text => qjs(`{ const b = document.querySelector('#qBody'); b.value = ${JSON.stringify(text)}; b.dispatchEvent(new Event('input')); }`);
+  const qTitles = '[...document.querySelectorAll("#qRelated .rel-title")].map(t => t.textContent)';
+  const switchQuick = vault => qjs(`{ const v = document.querySelector('#qVault'); v.value = ${JSON.stringify(vault)}; v.dispatchEvent(new Event('change')); }`);
+  await switchQuick(path.join(dir, 'prototype', '.parc'));
+  await setQBody('synthetic transcript');
+  quick.close(); await eventually(() => quick.isDestroyed());
+  await js('document.querySelector("#quickCapture").click()');
+  await eventually(async () => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
+  await quntil(`${qTitles}.includes("Ferry desk")`);
+  const delayedReply = vault => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => {
+      holdQuickReply = p => { if (p === vault) { holdQuickReply = null; resolve(); return gate; } };
+    });
+    return { started, release };
+  };
+  const late = delayedReply(path.join(dir, 'prototype', '.parc'));
+  await setQBody('synthetic transcript; people asked privately');
+  await late.started;
+  await switchQuick(second);
+  assert.ok(!(await qjs(qTitles)).includes('Ferry desk'));
+  await quntil(`${qTitles}.includes("Old observation")`);
+  late.release(); await delay(200);
+  assert.ok(!(await qjs(qTitles)).includes('Ferry desk'));
+  const match = '[...document.querySelectorAll("#qRelated .rel-item")].find(i => i.querySelector(".rel-title").textContent === "Old observation")';
+  assert.match(await qjs(`${match}.querySelector('.rel-why').textContent`), /Shares/);
+  await qjs(`${match}.querySelector('.rel-head').click()`);
+  await quntil(`${match}.querySelector('.rel-body')?.textContent.includes("People asked privately.")`);
+  await qjs(`${match}.querySelector('.rel-actions button').click()`);
+  assert.ok(await qjs(`document.querySelector('#qBody').value.includes('[[${old.id}]]')`));
+  const slow = delayedReply(second);
+  await qjs('document.querySelector("#qTitle").value = "Reference from Quick Capture"; document.querySelector("#qTitle").dispatchEvent(new Event("input"))');
+  await slow.started;
+  try { await qjs(saveKey); await eventually(() => quick.isDestroyed()); }
+  finally { slow.release(); }
+  const linkedCapture = (await other.list()).find(r => r.title === 'Reference from Quick Capture');
+  assert.ok((await other.get(linkedCapture.id)).body.includes(`[[${old.id}]]`));
   section('Settings: theme, meaning model, capture command, dictation');
   // Settings: a theme shows as soon as it is picked; Cancel puts the saved one back.
   await js('document.querySelector("[data-view=capture]").click()'); await until(idle);
