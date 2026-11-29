@@ -230,7 +230,15 @@ export function appSettings({ api, el, status, cleanError, speech, checkSpeech, 
   });
   async function openSettings() {
     const view = await api.settings();
-    pending = { whisperModel: view.whisperModel, whisperBin: view.whisperBin, speechLanguages: [...(view.speechLanguages || [])], theme: view.theme };
+    pending = { microphone: view.microphone || '', whisperModel: view.whisperModel, whisperBin: view.whisperBin, speechLanguages: [...(view.speechLanguages || [])], theme: view.theme };
+    const mic = $('micInput');
+    mic.replaceChildren(new Option('System default', ''));
+    let devices = [];
+    try { devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default'); } catch { /* no permission, default remains available */ }
+    devices.forEach((d, i) => mic.append(new Option(d.label || `Microphone ${i + 1}`, d.deviceId)));
+    if (pending.microphone && !devices.some(d => d.deviceId === pending.microphone)) mic.append(new Option('Saved microphone (not listed)', pending.microphone));
+    mic.value = pending.microphone;
+    mic.onchange = () => { pending.microphone = mic.value; };
     for (const radio of $('themeChoice').querySelectorAll('input')) radio.checked = radio.value === view.theme;
     $('shortcutInput').value = view.quickCaptureShortcut;
     modelMessage(''); meaningMessage('');

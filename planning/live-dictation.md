@@ -2,7 +2,7 @@
 
 **Goal:** press Dictate and see words appear at the insertion point while still speaking. Whisper may revise the unfinished phrase, but not earlier text. Stop keeps the result in the editable draft; only Save writes a fragment revision.
 
-Today [speech.js](../parc-desktop/speech.js) collects a whole recording. After Stop, [backend.cjs](../parc-desktop/backend.cjs) runs `whisper-cli` once and the editor inserts its output. Keep this path as a fallback. Reuse the installed whisper.cpp models, language picker, and microphone permissions. Start in the main desktop editor; Inbox audio, Quick Capture, removing the two-minute cap, and cross-platform installer work are separate.
+Step 4 already shares one microphone stream and decodes bounded chunks in [speech.js](../parc-desktop/speech.js), with an optional [warm stdio worker](../parc-desktop/warm-speech.cjs) and local CLI fallback. Both windows still insert only the final result on Stop. Reuse this capture/decoder path rather than starting another microphone owner; live provisional words remain a separate experiment.
 
 ## Implementation
 

@@ -113,8 +113,7 @@ function pause(ms, signal) {
 
 // ── Copilot, through its SDK ──
 // One runtime for the app, started when first needed with the signed-in token, and restarted when the token changes.
-// A chat has one live session while the app runs; a chat continued after a restart (or after a failed question)
-// starts a new session that is told what was asked and answered so far. Sessions are deleted when their chat
+// Start each turn with fresh tools and a bounded recap: no hidden tool backlog crosses turns. Sessions are deleted when their chat
 // leaves memory, so the runtime's own store (in parc's user data) doesn't keep conversations.
 /**
  * auth: github(). sdk(): the @microsoft/copilot-sdk module. home: the runtime's data directory. work: an empty
@@ -179,34 +178,32 @@ function copilotRuntime({ auth, sdk, home, work }) {
    */
   async function ask(chatId, { text, model, tools, instructions, recap, emit, signal }) {
     const c = await ready();
-    let s = live.get(chatId);
-    if (s && s.model !== model) { await close(chatId); s = null; }
-    if (!s) {
-      const definitions = tools.map(t => ({
-        name: `parc_${t.name}`, description: t.description, parameters: t.parameters, skipPermission: true,
-        handler: async (args, invocation) => {
-          const r = await t.run(args, invocation?.toolCallId || `${t.name}-${Date.now()}`);
-          return r.ok ? r.text : { textResultForLlm: r.text, resultType: 'failure', error: r.text };
-        }
-      }));
-      let session;
-      try {
-        session = await c.createSession({
-          model,
-          tools: { availableTools: ['custom:*'], definitions },
-          systemMessage: { mode: 'replace', content: recap ? `${instructions}\n\n${recap}` : instructions },
-          workingDirectory: work,
-          // Every tool is parc's and skips this; anything else that asks is refused.
-          permissions: { onRequest: () => ({ kind: 'reject', feedback: 'Only parc’s vault tools are available.' }) },
-          instructions: { skipCustomInstructions: true },
-          github: { telemetryEnabled: false },
-          events: { streaming: true }
-        });
-      } catch (err) { throw failure(err); }
-      s = { session, model };
-      live.set(chatId, s);
-    }
-    const { session } = s;
+    // Start a turn with the bounded recap, never a hidden SDK backlog of tool results.
+    await close(chatId);
+    signal.throwIfAborted();
+    const definitions = tools.map(t => ({
+      name: `parc_${t.name}`, description: t.description, parameters: t.parameters, skipPermission: true,
+      handler: async (args, invocation) => {
+        const r = await t.run(args, invocation?.toolCallId || `${t.name}-${Date.now()}`);
+        return r.ok ? r.text : { textResultForLlm: r.text, resultType: 'failure', error: r.text };
+      }
+    }));
+    let session;
+    try {
+      session = await c.createSession({
+        model,
+        tools: { availableTools: ['custom:*'], definitions },
+        systemMessage: { mode: 'replace', content: recap ? `${instructions}\n\n${recap}` : instructions },
+        workingDirectory: work,
+        // Every tool is parc's and skips this; anything else that asks is refused.
+        permissions: { onRequest: () => ({ kind: 'reject', feedback: 'Only parc’s vault tools are available.' }) },
+        instructions: { skipCustomInstructions: true },
+        github: { telemetryEnabled: false },
+        events: { streaming: true }
+      });
+    } catch (err) { throw failure(err); }
+    const s = { session, model };
+    live.set(chatId, s);
     const done = new Promise((resolve, reject) => {
       const offs = [
         session.on('assistant.message_delta', e => { if (e.data?.deltaContent) emit({ type: 'text', delta: e.data.deltaContent }); }),
@@ -216,11 +213,13 @@ function copilotRuntime({ auth, sdk, home, work }) {
       s.off = () => offs.forEach(off => off?.());
     });
     done.catch(() => {}); // raced against Stop below; a late failure has no one to tell
-    const stop = () => session.abort().catch(() => {});
+    let stopped;
+    const aborted = new Promise((_, reject) => { stopped = () => reject(new AgentError('Stopped.', { cancelled: true })); });
+    const stop = () => { stopped(); session.abort().catch(() => {}); };
     signal.addEventListener('abort', stop, { once: true });
     try {
-      await session.send({ prompt: text });
-      await Promise.race([done, new Promise((_, reject) => signal.addEventListener('abort', () => reject(new AgentError('Stopped.', { cancelled: true })), { once: true }))]);
+      signal.throwIfAborted();
+      await Promise.race([aborted, session.send({ prompt: text }).then(() => done)]);
     } catch (err) {
       // A session that failed or was stopped holds half a turn: drop it, so the next question starts clean.
       await close(chatId);

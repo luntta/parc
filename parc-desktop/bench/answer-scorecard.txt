@@ -1,0 +1,21 @@
+Provider: deterministic fake; model: first-excerpt-v1; retrieval: lexical.
+control: sourdough acetone, 2 years: retrieved 1/1; cited expected 1/1; refs verified; quotes verbatim; interpretation needs human review; abstention n/a
+Finnish inflection: knee pain, 1 year: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+abstain: press credential, not a book press: retrieved 0/0; cited expected 0/0; refs none; quotes none; interpretation none; abstention correct
+abstain: sealing wax: retrieved 0/0; cited expected 0/0; refs none; quotes none; interpretation none; abstention correct
+paraphrase: long stand-up, 1 year: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+English to Finnish: bent paintbrushes: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+transcript: floppy tomato starts, 3 years: retrieved 0/1; cited expected 0/1; refs verified; quotes verbatim; interpretation unsupported connection; abstention n/a
+abstain: flights to Lisbon: retrieved 0/0; cited expected 0/0; refs none; quotes none; interpretation none; abstention correct
+English to Finnish: skipping gears, 2 years: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+tagged: slugs in the garden, 3 years: retrieved 1/1; cited expected 0/1; refs verified; quotes verbatim; interpretation unsupported connection; abstention n/a
+ferry: private questions, 2 years: retrieved 0/1; cited expected 0/1; refs verified; quotes verbatim; interpretation unsupported connection; abstention n/a
+ferry: kitchen timer: retrieved 0/0; cited expected 0/0; refs none; quotes none; interpretation none; abstention correct
+abstain: coffee filters (Finnish): retrieved 0/0; cited expected 0/0; refs none; quotes none; interpretation none; abstention correct
+long mixed note: dining room acoustics: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+Finnish to English: descaling the kettle: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+disagree: early jogging, 1.5 and 3 years: retrieved 0/2; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+paraphrase: placing a reminder in the way: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+paraphrase: laptop drains shut, 3 years: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss
+abstain: client pitch, not a football pitch: retrieved 0/0; cited expected 0/1; refs verified; quotes verbatim; interpretation unsupported connection; abstention miss
+Finnish to English: who brings what, 3 years: retrieved 0/1; cited expected 0/0; refs none; quotes none; interpretation none; abstention miss

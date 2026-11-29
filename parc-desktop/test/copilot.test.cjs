@@ -134,17 +134,17 @@ test('a Copilot chat runs only parc’s read-only tools in an empty session, is 
   // A follow-up in the same run: the same session, the fragment not shared twice.
   sdk.fake.script.push(session => { session.say('Nowhere else.'); session.emit('session.idle'); });
   await bot.ask('cp-1', { text: 'Anywhere else?', vaults, subject: { vault, id: ferry.id }, provider: 'chatgpt' }, () => {});
-  assert.equal(sdk.fake.seen.sessions.length, 1, 'the live session goes on');
-  assert.equal(sdk.fake.seen.prompts[1].prompt, 'Anywhere else?');
+  assert.equal(sdk.fake.seen.sessions.length, 2, 'fresh tools and bounded recap for each turn');
+  assert.match(sdk.fake.seen.prompts[1].prompt, /Ferry desk[\s\S]*Anywhere else\?$/);
   assert.equal((await bot.chat('cp-1')).provider, 'copilot', 'a saved chat keeps its provider');
   // After a restart: a new session, told what was said.
   bot.forget('cp-1');
   await new Promise(r => setImmediate(r));
-  assert.deepEqual(sdk.fake.seen.deleted, [session.sessionId], 'a session leaves the runtime with its chat');
+  assert.deepEqual(sdk.fake.seen.deleted, sdk.fake.seen.sessions.map(s => s.sessionId), 'a session leaves the runtime with its chat');
   const again = launch();
   sdk.fake.script.push(s => { s.say('Still the ferry desk.'); s.emit('session.idle'); });
   await again.ask('cp-1', { text: 'Remind me?', vaults, subject: null }, () => {});
-  const fresh = sdk.fake.seen.sessions[1];
+  const fresh = sdk.fake.seen.sessions[2];
   assert.match(fresh.options.systemMessage.content, /Earlier in this conversation[\s\S]*User: Did the route cards work\?\nYou: They worked \[\[/);
   assert.match(fresh.options.systemMessage.content, /User: Anywhere else\?\nYou: Nowhere else\./);
   assert.equal((await again.chat('cp-1')).questions, 3);
@@ -163,7 +163,7 @@ test('Copilot failures: a failed or stopped question isn’t kept, its session g
   await bot.ask('cp-2', { text: 'First', vaults, subject: null, provider: 'copilot' }, () => {});
   sdk.fake.script.push(s => { s.say('Partly'); s.emit('session.error', { errorType: 'quota', message: 'You have exceeded your premium request allowance.', statusCode: 402 }); });
   await assert.rejects(bot.ask('cp-2', { text: 'Second', vaults, subject: null }, () => {}), /limit for your plan is reached/);
-  assert.equal(sdk.fake.seen.deleted.length, 1, 'the half-done session was dropped');
+  assert.equal(sdk.fake.seen.deleted.length, 2, 'the half-done session was dropped');
   assert.equal((await bot.chat('cp-2')).questions, 1, 'the failed question isn’t kept');
   // Stop.
   sdk.fake.script.push(() => new Promise(() => {}));
@@ -179,4 +179,30 @@ test('Copilot failures: a failed or stopped question isn’t kept, its session g
   assert.equal((await auth.status()).signedIn, false);
   // Not signed in: models say so.
   await assert.rejects(bot.models(false, 'copilot'), err => err.signedOut === true);
+});
+
+test('Copilot caps cumulative output and keeps verifiable turn records after reopening', async t => {
+  const { gh, auth, sdk, bot, launch, runtime, vault, store } = await setup(t);
+  gh.fake.polls = []; await auth.signIn(() => {});
+  const sources = [];
+  for (let i = 0; i < 4; ++i) sources.push(await store.save({ title: 'Source ' + i, body: 'Private passage ' + i + '\n' + 'x'.repeat(48000) }));
+  const vaults = [{ path: vault, name: 'Only' }];
+  sdk.fake.script.push(async s => {
+    let size = 0;
+    for (const source of sources) size += (await s.tool('parc_get_fragment', { id: source.id })).length;
+    assert.ok(size <= 60000);
+    s.say(`“Private passage 0” [[${sources[0].id}]].`); s.emit('session.idle');
+  });
+  await bot.ask('long', { text: 'First?', vaults, provider: 'copilot' }, () => {});
+  const before = await bot.chat('long'); assert.equal(before.turns[1].parts[0].steps[3].text.length, 4000);
+  bot.forget('long');
+  const again = launch();
+  sdk.fake.script.push(async s => {
+    assert.doesNotMatch(s.options.systemMessage.content, /x{50}/);
+    s.say('An ordinary follow-up.'); s.emit('session.idle');
+  });
+  await again.ask('long', { text: 'Next?', vaults }, () => {});
+  assert.deepEqual((await again.chat('long')).turns.slice(0, 2), before.turns);
+  assert.deepEqual((await again.review('long', 0, vault)).problems, []);
+  await runtime.stop();
 });

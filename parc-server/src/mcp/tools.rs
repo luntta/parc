@@ -370,7 +370,11 @@ pub(super) fn warnings_text(value: &Value) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn search(conn: &parc_core::index::Connection, args: &Map<String, Value>) -> ToolResult {
+pub(super) fn search(
+    conn: &parc_core::index::Connection,
+    args: &Map<String, Value>,
+    evidence: &mut Vec<Value>,
+) -> ToolResult {
     let a: SearchArgs = parse_args(args)?;
     let query = a.query.as_deref().unwrap_or("").trim();
     let limit = positive(a.limit, "limit", DEFAULT_LIMIT)?.min(MAX_LIMIT);
@@ -396,6 +400,7 @@ pub(super) fn search(conn: &parc_core::index::Connection, args: &Map<String, Val
         }
     );
     for r in &results {
+        let start = text.len();
         let mut kind = str_field(r, "type").to_string();
         if let Some(status) = r.get("status").and_then(Value::as_str) {
             kind = format!("{}, {}", kind, status);
@@ -435,6 +440,15 @@ pub(super) fn search(conn: &parc_core::index::Connection, args: &Map<String, Val
                 text.push_str(&format!("\n    {} ({}): {}", fname, label, snip));
             }
         }
+        let id = str_field(r, "id");
+        let rev: String = conn
+            .query_row(
+                "SELECT revision FROM fragment_files WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        evidence.push(json!({"id": id, "revision": rev, "start": start, "end": text.len()}));
     }
     Ok(text)
 }
@@ -443,6 +457,7 @@ pub(super) fn recall(
     vault: &Path,
     conn: &parc_core::index::Connection,
     args: &Map<String, Value>,
+    evidence: &mut Vec<Value>,
 ) -> ToolResult {
     let a: RecallArgs = parse_args(args)?;
     let mut params = json!({});
@@ -495,6 +510,7 @@ pub(super) fn recall(
         }
     );
     for s in &sources {
+        let start = text.len();
         let mut kind = str_field(s, "type").to_string();
         if let Some(status) = s.get("status").and_then(Value::as_str) {
             kind = format!("{}, {}", kind, status);
@@ -564,6 +580,9 @@ pub(super) fn recall(
             };
             text.push_str(&format!("\n    {}: \"{}\"", at, str_field(e, "text")));
         }
+        evidence.push(
+            json!({"id": s["id"], "revision": s["revision"], "start": start, "end": text.len()}),
+        );
     }
     Ok(text)
 }
@@ -572,6 +591,7 @@ pub(super) fn get_fragment(
     vault: &Path,
     conn: &parc_core::index::Connection,
     args: &Map<String, Value>,
+    evidence: &mut Vec<Value>,
 ) -> ToolResult {
     let a: IdArgs = parse_args(args)?;
     let id = resolve_id(vault, required(&a.id, "id")?)?;
@@ -588,6 +608,7 @@ pub(super) fn get_fragment(
         revision,
         content.trim_end()
     );
+    evidence.push(json!({"id": frag.id, "revision": revision, "start": 0, "end": text.len()}));
     let backlinks = backlinks.as_array().cloned().unwrap_or_default();
     if !backlinks.is_empty() {
         text.push_str("\n\nLinked from:");
@@ -635,6 +656,7 @@ pub(super) fn read_attachment(
     conn: &parc_core::index::Connection,
     args: &Map<String, Value>,
     read_only: bool,
+    evidence: &mut Vec<Value>,
 ) -> ToolResult {
     let a: ReadAttachmentArgs = parse_args(args)?;
     let id = resolve_id(vault, required(&a.id, "id")?)?;
@@ -687,6 +709,7 @@ pub(super) fn read_attachment(
     let mut budget = MAX_ATTACHMENT_CHARS;
     // The first part not shown in full, where the next call should start.
     let mut next = to + 1;
+    let (_, revision) = fragment::read_with_revision(vault, &id).map_err(|e| e.to_string())?;
     for part in from..=to {
         let Some(body) = ext.parts.get(part - 1) else {
             continue;
@@ -700,14 +723,17 @@ pub(super) fn read_attachment(
         }
         out.push_str(&header);
         budget -= header_chars;
+        let start = out.len();
         let char_count = body.chars().count();
         if char_count < budget {
             out.push_str(body);
+            evidence.push(json!({"id": id, "revision": revision, "filename": filename, "part": part, "part_revision": fragment::content_revision(body.as_bytes()), "unit": ext.unit, "start": start, "end": out.len()}));
             out.push('\n');
             budget -= char_count + 1;
         } else {
             let clipped: String = body.chars().take(budget).collect();
             out.push_str(&clipped);
+            evidence.push(json!({"id": id, "revision": revision, "filename": filename, "part": part, "part_revision": fragment::content_revision(body.as_bytes()), "unit": ext.unit, "start": start, "end": out.len()}));
             out.push_str("\n… (truncated to character budget)\n");
             next = part;
             break;

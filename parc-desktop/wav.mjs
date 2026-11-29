@@ -1,5 +1,5 @@
-// Recordings reach whisper.cpp as 16 kHz mono 16-bit WAV, the format it reads directly. The renderer decodes
-// what MediaRecorder captured and resamples it with Web Audio, so dictation needs no ffmpeg.
+// Recordings reach whisper.cpp as 16 kHz mono 16-bit WAV, the format it reads directly. The renderer encodes
+// each bounded chunk from a 16 kHz Web Audio context, so dictation needs no ffmpeg.
 export const SAMPLE_RATE = 16000;
 export const MAX_SECONDS = 120;
 
@@ -16,20 +16,4 @@ export function encodeWav(samples, rate = SAMPLE_RATE) {
     view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
   }
   return out;
-}
-
-/** blob: a MediaRecorder recording. Resolves to WAV bytes, at most MAX_SECONDS long. Browser only. */
-export async function recordingToWav(blob) {
-  const context = new AudioContext();
-  let decoded;
-  try { decoded = await context.decodeAudioData(await blob.arrayBuffer()); }
-  catch { throw new Error('The recording couldn’t be read. Try recording again.'); }
-  finally { context.close(); }
-  const frames = Math.min(Math.ceil(decoded.duration * SAMPLE_RATE), MAX_SECONDS * SAMPLE_RATE);
-  if (!frames) throw new Error('No speech detected. Try recording again.');
-  // A one-channel destination mixes stereo down to mono as it resamples.
-  const offline = new OfflineAudioContext(1, frames, SAMPLE_RATE);
-  const source = offline.createBufferSource();
-  source.buffer = decoded; source.connect(offline.destination); source.start();
-  return encodeWav((await offline.startRendering()).getChannelData(0));
 }

@@ -57,7 +57,7 @@ function controls() {
   const recording = phase === 'recording', record = $('qRecord');
   record.toggleAttribute('disabled', !initialized || busy || (locked && !recording));
   $('qRecordLabel').textContent = recording ? 'Stop & transcribe' : phase === 'transcribing' ? 'Transcribing…' : 'Dictate';
-  $('qCancel').hidden = !recording;
+  $('qCancel').hidden = phase === 'idle';
   document.querySelector('.quick-keys').hidden = locked;
 }
 function insertAt(text, from, to) {
@@ -129,7 +129,7 @@ async function save() {
   }
 }
 async function close() {
-  if (phase === 'recording') return voice.stop(true);
+  if (phase !== 'idle') return voice.stop(true);
   if (busy || !initialized || phase !== 'idle') return;
   if (untouched()) { remember.set(DRAFT, null); return window.close(); }
   const choice = await api.discard({ title: $('qTitle').value || body.value.split('\n')[0] || 'Quick capture', canSave: typesReady && !empty() });

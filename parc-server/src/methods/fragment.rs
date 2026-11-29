@@ -89,6 +89,8 @@ pub struct CreateParams {
     pub priority: Option<String>,
     pub status: Option<String>,
     pub assignee: Option<String>,
+    pub expected_sources: Option<BTreeMap<String, String>>,
+    pub reviewed_id: Option<String>,
     /// Any schema field by name; see [`apply_fields`].
     #[serde(default)]
     pub fields: Map<String, Value>,
@@ -108,6 +110,15 @@ pub fn create(vault: &Path, params: Value) -> Result<Value, RpcError> {
     let title = p.title.as_deref().unwrap_or("");
     let mut frag = fragment::new_fragment(&resolved_type, title, schema, &config);
 
+    if let Some(id) = p.reviewed_id {
+        if p.expected_sources.is_none() {
+            return Err(RpcError::invalid_params(
+                "reviewed_id requires expected_sources",
+            ));
+        }
+        fragment::validate_id(&id).map_err(map_parc_error)?;
+        frag.id = id;
+    }
     for tag in &p.tags {
         if !frag.tags.contains(tag) {
             frag.tags.push(tag.clone());
@@ -139,7 +150,9 @@ pub fn create(vault: &Path, params: Value) -> Result<Value, RpcError> {
     apply_fields(&mut frag, Some(schema), p.fields)?;
 
     let mut writer = write::writer(vault);
-    let frag = writer.create(frag).map_err(map_parc_error)?;
+    let frag = writer
+        .create_with_sources(frag, p.expected_sources.as_ref())
+        .map_err(map_parc_error)?;
     Ok(write::with_warnings(saved_json(&frag)?, &mut writer))
 }
 

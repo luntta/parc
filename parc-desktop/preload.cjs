@@ -26,14 +26,14 @@ contextBridge.exposeInMainWorld('parc', {
     ipcRenderer.on('system-theme', listener);
     return () => ipcRenderer.off('system-theme', listener);
   },
-  speechStatus: invoke('speech-status'), speechReady: invoke('speech-ready'), transcribe: invoke('transcribe'),
+  speechStatus: invoke('speech-status'), speechReady: invoke('speech-ready'), transcribe: invoke('transcribe'), discardSpeech: invoke('speech-discard'),
   setSpeechLanguage: invoke('set-speech-language'), speechModels: invoke('speech-models'),
   downloadModel: invoke('download-model'), cancelDownload: invoke('cancel-download'), deleteModel: invoke('delete-model'),
   meaningModel: invoke('meaning-model'), downloadMeaningModel: invoke('download-meaning-model'),
   cancelMeaningDownload: invoke('cancel-meaning-download'), deleteMeaningModel: invoke('delete-meaning-model'),
   agentStatus: invoke('agent-status'), agentSignIn: invoke('agent-sign-in'), agentCancelSignIn: invoke('agent-cancel-sign-in'), agentSignOut: invoke('agent-sign-out'),
   agentModels: invoke('agent-models'), agentSetModel: invoke('agent-set-model'),
-  agentAsk: invoke('agent-ask'), agentStop: invoke('agent-stop'), agentForget: invoke('agent-forget'), agentReset: invoke('agent-reset'),
+  agentAsk: invoke('agent-ask'), agentReview: invoke('agent-review'), agentAccept: invoke('agent-accept'), agentStop: invoke('agent-stop'), agentForget: invoke('agent-forget'), agentReset: invoke('agent-reset'),
   agentAnalyze: invoke('agent-analyze'), agentAnalyzeStop: invoke('agent-analyze-stop'),
   agentSetProvider: invoke('agent-set-provider'),
   copilotSignIn: invoke('copilot-sign-in'), copilotCancelSignIn: invoke('copilot-cancel-sign-in'), copilotOpen: invoke('copilot-open'), copilotSignOut: invoke('copilot-sign-out'),

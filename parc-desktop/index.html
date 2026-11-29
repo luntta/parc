@@ -76,6 +76,7 @@
 
     <aihio-button id="sidebarShow" class="strip-icon" variant="ghost" size="icon" aria-label="Show sidebar" aria-controls="sidebar" aria-keyshortcuts="Control+Backslash" title="Show sidebar (Ctrl+\)"><i data-icon="sidebar" class="icon"></i></aihio-button>
     <aihio-cluster id="docActions" gap="tight" align="center" class="actions">
+      <span id="micLevel" hidden></span>
       <span id="recTime" class="rec-time" hidden>0:00</span>
       <aihio-button id="cancel" variant="ghost" size="sm" hidden>Discard</aihio-button>
       <span id="languageSlot" class="language-slot"></span>
@@ -210,6 +211,7 @@
       </section>
       <section aria-labelledby="dictationHeading">
         <h3 id="dictationHeading">Dictation</h3>
+        <label>Microphone <select id="micInput"></select></label>
         <p id="speechState" class="setting-state"></p>
         <div class="setting setting-stack">
           <div class="setting-text"><strong id="languagesLabel">Languages you dictate in</strong><span class="setting-sub">With more than one, pick the language next to Dictate. With none, it is detected.</span></div>

@@ -161,13 +161,14 @@ impl McpServer {
             Some(_) => return Err(RpcError::invalid_params("arguments must be an object")),
         };
         let vault = self.vault.as_path();
+        // Byte ranges refer to the exact text below, not IDs parsed out of untrusted prose.
+        let mut evidence = Vec::new();
         let outcome = match name {
-            "search" => self.indexed(|conn| search(conn, args)),
-            "recall" => self.indexed(|conn| recall(vault, conn, args)),
-            "get_fragment" => self.indexed(|conn| get_fragment(vault, conn, args)),
-            "read_attachment" => {
-                self.indexed(|conn| read_attachment(vault, conn, args, self.read_only))
-            }
+            "search" => self.indexed(|conn| search(conn, args, &mut evidence)),
+            "recall" => self.indexed(|conn| recall(vault, conn, args, &mut evidence)),
+            "get_fragment" => self.indexed(|conn| get_fragment(vault, conn, args, &mut evidence)),
+            "read_attachment" => self
+                .indexed(|conn| read_attachment(vault, conn, args, self.read_only, &mut evidence)),
             "list_types" => list_types(vault, args),
             "list_tags" => self.indexed(|conn| list_tags(conn, args)),
             "create_fragment" if !self.read_only => create_fragment(vault, args),
@@ -180,7 +181,13 @@ impl McpServer {
         // A tool that ran and failed is a result the model should see, not a
         // protocol error.
         Ok(match outcome {
-            Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
+            Ok(text) => {
+                let mut result = json!({ "content": [{ "type": "text", "text": text }] });
+                if !evidence.is_empty() {
+                    result["_meta"] = json!({ "parc/evidence": evidence });
+                }
+                result
+            }
             Err(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": true }),
         })
     }

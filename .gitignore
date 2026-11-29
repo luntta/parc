@@ -13,3 +13,4 @@ docs/_site/
 # Parc vault (personal scratchpad, not shared)
 .parc/
 .parc/inbox/
+/parc-desktop/native/parc-speech-worker

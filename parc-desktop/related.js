@@ -53,7 +53,7 @@ export function excerpt({ text, column, ranges }) {
  * recall(vault, params) and note(vault, id): the backend. open(source), link(source): the two actions.
  * date(iso): how to show when a source was written.
  */
-export function relatedPanel(host, { seed, recall, note, open, link, date, limit = LIMIT }) {
+export function relatedPanel(host, { seed, recall, note, open, link, synthesize, date, limit = LIMIT }) {
   const list = host.querySelector('.related-list'), empty = host.querySelector('.related-empty');
   let timer = 0, since = 0, asked = 0, floor = 0, lastKey = null, items = [];
 
@@ -128,6 +128,7 @@ export function relatedPanel(host, { seed, recall, note, open, link, date, limit
     i.loaded = true;
     const body = el('div', 'rel-body', 'Reading…'), actions = el('div', 'rel-actions');
     actions.append(smallButton('Link', () => link(i.source)));
+    if (synthesize) actions.append(smallButton('Synthesize connection…', () => synthesize(i.source)));
     if (open) actions.append(smallButton('Open', () => open(i.source)));
     i.more.replaceChildren(body, actions);
     try {

@@ -94,6 +94,8 @@ Create a new fragment.
 | `tags` | string[] | no | Tags |
 | `body` | string | no | Markdown body |
 | `links` | string[] | no | IDs to link to |
+| `expected_sources` | object | no | For a reviewed answer, map each full source ID to its accepted file revision. Writer rejects other links and rechecks revisions after pre-hooks. |
+| `reviewed_id` | string | no | With `expected_sources`, reserve this full ULID for create. An existing fragment is never overwritten; after a lost reply, read this ID before retrying. |
 | `status` | string | no | Status value |
 | `priority` | string | no | Priority level |
 | `due` | string | no | Due date (ISO 8601 or relative: `today`, `tomorrow`, etc.) |

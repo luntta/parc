@@ -6,8 +6,9 @@ const fs = require('node:fs/promises');
 const { readFileSync } = require('node:fs');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { randomUUID, randomBytes } = require('node:crypto');
-const { archive, binary, speechConfig, transcribe } = require('./backend.cjs');
+const { archive, binary, speechConfig } = require('./backend.cjs');
 const { draftStore } = require('./drafts.cjs');
+const { warmSpeech } = require('./warm-speech.cjs');
 const agent = require('./agent.cjs');
 const copilot = require('./copilot.cjs');
 const models = require('./models.cjs');
@@ -229,7 +230,10 @@ else app.whenReady().then(() => {
   const tell = (p, event) => window?.webContents.send('vault-changed', { vault: p, ...event });
   const watcher = vaultWatcher({ changed: (p, kind) => tell(p, { kind }), inbox: p => sweeper.background(p) });
   const sweeper = inboxSweeper({ sweep: p => store(p).inboxSweep(), isOpen: p => stores.has(p), after: p => watcher.ensureInbox(p), tell });
+  const recognizer = warmSpeech();
+  let decoding;
   app.on('will-quit', () => {
+    decoding?.controller.abort(); recognizer.close();
     globalShortcut.unregisterAll();
     omarchy.close();
     sweeper.closeAll();
@@ -775,12 +779,18 @@ else app.whenReady().then(() => {
     if (process.platform === 'darwin' && !await systemPreferences.askForMediaAccess('microphone')) {
       throw new Error('Allow Electron microphone access in System Settings → Privacy & Security.');
     }
+    return { microphone: settings.microphone };
   });
-  let busy = false;
-  handle('transcribe', async audio => {
-    if (busy) throw new Error('Transcription already running.');
-    busy = true;
-    try { return await transcribe(audio, await speechConfig(process.env, settings)); } finally { busy = false; }
+  handle('transcribe', async function (audio, recording) {
+    if (decoding) throw new Error('Transcription already running.');
+    const owner = this, controller = new AbortController(), cancel = () => controller.abort();
+    decoding = { owner, recording, controller };
+    owner?.once('closed', cancel);
+    try { return await recognizer.decode(audio, await speechConfig(process.env, settings), controller.signal); }
+    finally { owner?.off('closed', cancel); decoding = null; }
+  });
+  handle('speech-discard', function (recording) {
+    if (decoding?.owner === this && decoding.recording === recording) decoding.controller.abort();
   });
 
   // ── Agent: Sign in with ChatGPT and the model loop (agent.cjs) ──
@@ -837,7 +847,9 @@ else app.whenReady().then(() => {
     home: path.join(app.getPath('userData'), 'copilot'), work: path.join(app.getPath('userData'), 'copilot', 'work')
   });
   const PROVIDERS = ['chatgpt', 'copilot'];
+  const readPage = (p, id, file, part) => store(p).attachmentText(id, file, { from: part, to: part, readyOnly: true });
   const bot = agent.harness({
+    attachment: readPage,
     auth, server: toolServer, read: (p, id) => store(p).get(id), fetch: (url, init) => net.fetch(url, init),
     settings: { load: prefs, save: async changes => { Object.assign(await prefs(), changes); await savePrefs(); } },
     store: agent.chatStore(path.join(app.getPath('userData'), 'chats')), // saved chats, on this computer only
@@ -879,7 +891,7 @@ else app.whenReady().then(() => {
   handle('agent-set-model', (id, p = 'chatgpt') => bot.setModel(String(id), provider(p)));
   // One question. vaults: the opened vaults in view, for a new chat (a saved chat keeps its own); subject: { vault, id }
   // of the fragment the user has open, or null.
-  handle('agent-ask', async function (chat, { text, vaults: paths, subject, provider: wanted = 'chatgpt' } = {}) {
+  handle('agent-ask', async function (chat, { text, vaults: paths, subject, pins, connection, provider: wanted = 'chatgpt' } = {}) {
     chatId(chat);
     const on = (await bot.providerOf(chat)) || provider(wanted);
     if (typeof text !== 'string' || !text.trim() || text.length > 20000) throw new Error('Ask in up to 20,000 characters.');
@@ -887,18 +899,23 @@ else app.whenReady().then(() => {
     if (!Array.isArray(paths) || !paths.length || paths.length > 32) throw new Error('Choose the vaults to ask about.');
     const gone = paths.find(p => !stores.has(p));
     if (gone) return { error: `This chat searches ${gone}, which isn’t open in parc any more. Open that vault to go on.` };
-    const named = vaults(), scope = paths.map(p => { store(p); return { path: p, name: named.find(v => v.path === p).name }; });
+    // Display names can be full machine paths when two folders have the same name.
+    // Use a stable scope ordinal to disambiguate those in a provider request instead.
+    const scope = paths.map((p, i) => { store(p); const name = label(p); return { path: p,
+      name: paths.some(q => q !== p && label(q) === name) ? `Vault ${i + 1}: ${name}` : name }; });
     if (subject != null) {
       if (!scope.some(v => v.path === subject.vault) || typeof subject.id !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(subject.id)) throw new Error('Invalid fragment');
       subject = { vault: subject.vault, id: subject.id };
     }
     const sender = this?.webContents;
     try {
-      const summary = await bot.ask(chat, { text: text.trim(), vaults: scope, subject: subject || null, provider: on }, event => { if (!sender?.isDestroyed()) sender.send('agent-event', { chat, ...event }); });
+      const summary = await bot.ask(chat, { text: text.trim(), vaults: scope, subject: subject || null, pins, connection: connection === true, provider: on }, event => { if (!sender?.isDestroyed()) sender.send('agent-event', { chat, ...event }); });
       chatsChanged();
       return { ok: true, chat: summary };
     } catch (err) { return outcome(err); }
   });
+  handle('agent-review', (id, index, p) => { store(p); return bot.review(chatId(id), index, p, readPage); });
+  handle('agent-accept', (id, index, p) => { store(p); return bot.accept(chatId(id), index, p, readPage, (v, note) => store(v).save(note)); });
   handle('agent-stop', chat => bot.stop(chatId(chat)));
   handle('agent-forget', chat => bot.forget(chatId(chat)));
   handle('agent-analyze', async function ({ vault: vp, id, filename = null } = {}) {

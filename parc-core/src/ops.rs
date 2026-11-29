@@ -88,12 +88,40 @@ impl Writer {
     /// Save a new fragment. Fails if a fragment with the same ID exists, or
     /// if its type is turned off in this vault.
     pub fn create(&mut self, fragment: Fragment) -> Result<Fragment, ParcError> {
+        self.create_with_sources(fragment, None)
+    }
+
+    /// A reviewed synthesis may refer only to full IDs at the revisions the reader accepted.
+    /// Check again after pre-hooks, just as update_if_revision checks immediately before writing.
+    pub fn create_with_sources(
+        &mut self,
+        fragment: Fragment,
+        sources: Option<&BTreeMap<String, String>>,
+    ) -> Result<Fragment, ParcError> {
         crate::config::load_config(&self.vault)?
             .types
             .check_enabled(&fragment.fragment_type)?;
         fragment::validate_fragment_in_vault(&self.vault, &fragment)?;
         let hooked = self.pre_hooks(HookEvent::PreCreate, &fragment)?;
         let fragment = self.check_hook_output(&fragment, hooked, true)?;
+        if let Some(sources) = sources {
+            let body_links = crate::link::parse_wiki_links(&fragment.body);
+            for id in fragment
+                .links
+                .iter()
+                .chain(body_links.iter().map(|l| &l.target))
+            {
+                if !sources.contains_key(id) {
+                    return Err(ParcError::ValidationError(
+                        "Unverified source link in reviewed answer".into(),
+                    ));
+                }
+            }
+            for (id, revision) in sources {
+                fragment::validate_id(id)?;
+                self.check_revision(id, Some(revision))?;
+            }
+        }
         fragment::create_fragment(&self.vault, &fragment)?;
         self.index(&fragment)?;
         self.post_hooks(HookEvent::PostCreate, &fragment);
@@ -935,6 +963,30 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn reviewed_create_refuses_an_unverified_body_link_or_changed_source() {
+        let (_tmp, vault) = vault_with_hooks();
+        let mut w = Writer::new(&vault, Recorder::default());
+        let mut source = w.create(new_note(&vault, "Evidence")).unwrap();
+        let mut answer = new_note(&vault, "Answer");
+        answer.body = format!("Source [[{}]]", source.id);
+        let sources = BTreeMap::from([(
+            source.id.clone(),
+            fragment::serialized_revision(&source).unwrap(),
+        )]);
+
+        assert!(w
+            .create_with_sources(answer.clone(), Some(&BTreeMap::new()))
+            .is_err());
+        source.body = "Changed since the review.".into();
+        w.update(source).unwrap();
+        assert!(matches!(
+            w.create_with_sources(answer.clone(), Some(&sources)),
+            Err(ParcError::RevisionConflict { .. })
+        ));
+        assert!(fragment::read_fragment(&vault, &answer.id).is_err());
     }
 
     #[test]

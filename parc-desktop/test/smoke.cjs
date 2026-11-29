@@ -503,11 +503,15 @@ async function check() {
   section('Settings: theme, meaning model, capture command, dictation');
   // Settings: a theme shows as soon as it is picked; Cancel puts the saved one back.
   await js('document.querySelector("[data-view=capture]").click()'); await until(idle);
+  await js(`Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', { configurable: true, value: async () => [{ kind: 'audioinput', deviceId: 'test-input', label: '' }] })`);
   const dark = 'matchMedia("(prefers-color-scheme: dark)").matches';
   const systemDark = await js(dark);
   await js('document.querySelector("#openSettings").click()');
   await until('document.querySelectorAll("#modelList li").length === 5');
   assert.equal(await js('document.querySelector("#themeChoice input:checked")?.value'), 'system');
+  assert.equal(await js('document.querySelector("#micInput option:last-child").textContent'), 'Microphone 1');
+  const selectMic = 'document.querySelector("#micInput").value = "test-input"; document.querySelector("#micInput").dispatchEvent(new Event("change"))';
+  await js(selectMic); // Cancel below must not persist this choice.
   // Recall's meaning model is offered for download, named by parc-server, until it is there.
   await until('document.querySelector("#meaningList li [variant=outline]")?.textContent === "Download"');
   assert.equal(await js('document.querySelector("#meaningState").textContent'), 'Related finds notes by shared words, tags and links.');
@@ -524,6 +528,8 @@ async function check() {
   await js('document.querySelector("#openSettings").click()');
   await until('document.querySelectorAll("#modelList li").length === 5');
   await js('document.querySelector("#themeChoice input[value=dark]").click()');
+  assert.equal(await js('document.querySelector("#micInput").value'), '');
+  await js(selectMic);
   const recommended = 'document.querySelector("#modelList aihio-badge")?.closest("li").dataset.id';
   assert.equal(await js(recommended), 'small.en');
   assert.equal(await js('[...document.querySelectorAll("#modelList li")].every(li => li.querySelector("aihio-button")?.textContent === "Download")'), true);
@@ -545,6 +551,8 @@ async function check() {
   await until('document.querySelector("#languageSlot .language-code")?.textContent === "EN"');
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
   assert.deepEqual(saved.speechLanguages, ['fi', 'en']);
+  assert.equal(saved.microphone, 'test-input');
+  await js('delete navigator.mediaDevices.enumerateDevices');
   assert.equal(saved.theme, 'dark');
   assert.equal(await js(dark), true);
   section('Vault settings');
@@ -834,6 +842,20 @@ async function check() {
   assert.equal(await js('document.querySelector("[data-current] .tool-title").textContent'), question);
   openai.fake.respond.push(() => [completed([message('Nowhere else.')])]);
   await js('document.querySelector("[data-current] .agent-input").focus()');
+  const requestsBeforePins = openai.fake.seen.responses.length;
+  const pickFerry = async () => {
+    await js('document.querySelector("[data-current] .agent-input").focus()');
+    await win.webContents.insertText('@Ferry desk');
+    await until('!!document.querySelector("[data-current] .agent-pin-matches button")');
+    await js('document.querySelector("[data-current] .agent-input").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",bubbles:true}))');
+    await until('document.querySelector("[data-current] .agent-input").value === ""');
+  };
+  await pickFerry(); await pickFerry();
+  assert.equal(await js('document.querySelectorAll("[data-current] .agent-pin-list summary").length'), 1);
+  await js('document.querySelector("[data-current] .agent-pin-list summary").click(); document.querySelector("[data-current] .agent-pin-list button").click()');
+  assert.equal(await js('document.querySelectorAll("[data-current] .agent-pin-list summary").length'), 0);
+  await pickFerry();
+  assert.equal(openai.fake.seen.responses.length, requestsBeforePins, 'picking and inspecting pins stays local');
   await win.webContents.insertText('Anywhere else?');
   await js('document.querySelector("[data-current] .agent-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))');
   await until('document.querySelectorAll("[data-current] .agent-question").length === 2 && !document.querySelector("[data-current] .agent-turn[aria-busy]")');
@@ -843,6 +865,13 @@ async function check() {
   await until(`!!${tabNamed(question)} && ${idle}`);
   await js(`${tabNamed(question)}.click()`);
   await until('[...document.querySelectorAll("[data-current] .agent-question")].map(q => q.textContent).join("|") === "Where did I note the ferry?|Anywhere else?"');
+  const act = async (label, n = 0) => js(`[...document.querySelectorAll('[data-current] .agent-foot aihio-button')].filter(b => b.textContent === ${JSON.stringify(label)})[${n}].click()`);
+  await act('Copy Markdown', 1); await eventually(() => copied === 'Nowhere else.');
+  await act('Copy Markdown'); await eventually(() => /^It’s in \[\[[0-9A-Z]{26}\]\]\.$/.test(copied));
+  const firstMarkdown = copied, beforeReview = (await prototype.list()).length;
+  await act('Review & save…'); await until('!!document.querySelector("[data-current] .answer-markdown")');
+  assert.ok((await js('document.querySelector("[data-current] .answer-markdown").textContent')).startsWith(firstMarkdown));
+  await act('Cancel'); assert.equal((await prototype.list()).length, beforeReview);
   await js('document.querySelector("[data-current] .agent-compose-row aihio-button").click()');
   await until('!!document.querySelector("[data-current] .agent-chat-delete")');
   await js('document.querySelector("[data-current] .agent-chat-delete").click()');
@@ -1217,6 +1246,17 @@ async function check() {
   await until('document.documentElement.dataset.omarchy === "Catppuccin Latte" && document.documentElement.dataset.omarchyOpacity === "glassy" && document.documentElement.style.getPropertyValue("--aihio-radius-base") === "6px"');
   assert.equal(await js('matchMedia("(prefers-color-scheme: dark)").matches'), false);
   assert.match(await js('document.documentElement.style.getPropertyValue("--desk")'), /^rgba\(227, 228, 232, 0\.65\)$/);
+
+  section('Long dictation in the editor and Quick Capture');
+  const longRecording = require('./fast-mic.cjs'), expectedLong = Array(5).fill('Synthetic transcript').join(' ');
+  const beforeLong = (await prototype.list()).length;
+  await js('document.querySelector("#newCapture").click()'); await until(idle);
+  await longRecording(js, until, 'document.querySelector("#record").click()', `document.querySelector("[data-current] .cm-content").textContent === ${JSON.stringify(expectedLong)}`);
+  await reopenQuick();
+  await longRecording(qjs, quntil, record, `document.querySelector("#qBody").value === ${JSON.stringify(expectedLong)}`);
+  assert.equal((await prototype.list()).length, beforeLong, 'neither Stop creates a fragment');
+  answers.push(1); await qjs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+  await eventually(() => quick.isDestroyed());
 
   section('Recovery of unlisted drafts alongside a damaged file');
   const draftDir = path.join(dir, 'drafts');

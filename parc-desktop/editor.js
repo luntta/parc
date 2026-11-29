@@ -345,8 +345,9 @@ export function markdownEditor(parent, onChange, links = NO_LINKS) {
       if (changes) view.dispatch({ changes, annotations: [syncing.of(true), Transaction.addToHistory.of(false)] });
     },
     // Insert at the caret (replacing a selection), spaced from the words around it, and put the caret after it.
-    insert(text) {
-      const { from, to } = view.state.selection.main, doc = view.state.doc;
+    range: () => view.state.selection.main,
+    insert(text, { from, to } = view.state.selection.main) {
+      const doc = view.state.doc;
       const before = from > 0 && !/\s/.test(doc.sliceString(from - 1, from)) ? ' ' : '';
       const after = to < doc.length && !/[\s.,;:!?)]/.test(doc.sliceString(to, to + 1)) ? ' ' : '';
       const insert = before + text + after;

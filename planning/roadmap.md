@@ -105,7 +105,7 @@ Quick Capture now supports local dictation, a two-result Related strip, tag and 
 
 ### 4. Agent & Dictation Loop
 
-**Ticketed, not started.** Start with explicitly saving a cited answer through `ops::Writer` ([portable results](ai-second-brain.md)). The Agent keeps read-only tools; copying, pinning and proposing a connection do not write fragments. Dictation can proceed independently. Extra providers are optional and do not gate the milestone.
+**Milestone implementation in place (items 1–10).** Completed answers now support reviewed, revision-checked saves and Markdown copy; selected evidence, Related proposals and the [synthetic answer scorecard](../parc-desktop/bench/answer-scorecard.txt) use the same read-only Agent. The shared recorder meters the selected input and decodes bounded chunks locally, with an optional warm worker and CLI fallback. The [desktop guide](../parc-desktop/README.md#local-dictation-optional) records the limits and measurements. **Release check remaining:** select a physical microphone and verify the next recording in both windows. The two optional provider tickets remain open and do not gate this milestone.
 
 | Order | Deliverable | Parc todo |
 | --- | --- | --- |

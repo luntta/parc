@@ -231,6 +231,17 @@ function docTab(note = null, draftId = null) {
   // Fragments that bear on what is being written, from the open fragment's vault, or from every vault in view
   // for a new capture. Asked again as you type or dictate; see related.js.
   d.related = relatedPanel(ui.related, {
+    synthesize: source => {
+      const seed = recallSeed(d); if (!seed) return;
+      const draft = !d.opened || d.dirty;
+      const pins = [{ ...source, text: source.excerpts?.map(e => e.text).join('\n') }];
+      if (d.opened) pins.unshift({ ...d.opened, body: (d.opened.body || '').slice(0, 6000) });
+      const v = viewTab('agent');
+      v.connection = { pins, paths: [...new Set(pins.map(p => p.vault))],
+        prompt: 'Propose one connection supported by the selected fragments, citing each saved source by its full ID. If the evidence is insufficient, say so instead.' +
+          (draft ? '\n\nUnsaved draft to share with this question:\n' + seed.text : '') };
+      ws.keep(d); ws.open(v, { ...placement({ side: ws.groups.length < 2, tab: true }), focus: true });
+    },
     seed: () => recallSeed(d), recall: api.recall, note: api.note,
     open: s => openRow({ vault: s.vault, id: s.id }),
     link: s => { d.editor.insert(`[[${d.links.shortId(s)}]]`); status(`Linked “${s.title || 'Untitled'}”.`); },
@@ -610,7 +621,8 @@ function setSpeechPhase(value) {
   } else if (value !== 'recording') clearInterval(recordTimer);
   speechPhase = value; syncPhase();
 }
-const voice = dictation(api, setSpeechPhase, status, text => { const d = cur(); if (!d) return; d.editor.insert(text); d.related.now(); });
+let speechTarget;
+const voice = dictation(api, setSpeechPhase, status, text => { const { doc, range } = speechTarget; doc.editor.insert(text, range); doc.related.now(); });
 async function checkSpeech() {
   try { speech = await api.speechStatus(); } catch (err) { speech = { ready: false, problem: cleanError(err) }; }
   languageSwitch(); paint();
@@ -652,7 +664,7 @@ function paint() {
   if (glyph && glyph.dataset.name !== (recording ? 'stop' : 'mic')) {
     const next = icon(recording ? 'stop' : 'mic'); next.id = 'recordIcon'; next.dataset.name = recording ? 'stop' : 'mic'; glyph.replaceWith(next);
   }
-  $('cancel').hidden = !recording; $('recTime').hidden = !recording;
+  $('cancel').hidden = speechPhase === 'idle'; $('recTime').hidden = !recording;
   const unsavable = busy || !d?.dirty || !destination(d) || isEmpty(d);
   $('save').toggleAttribute('disabled', unsavable);
   $('save').setAttribute('variant', unsavable && phase !== 'saving' ? 'outline' : 'default'); // a disabled primary reads as a grey slab
@@ -2274,7 +2286,7 @@ const agentVaults = paths => paths.map(p => {
 });
 function agentSubject() {
   const o = recentDoc?.opened;
-  return o ? { vault: o.vault, id: o.id, title: o.title, type: o.type } : null;
+  return o ? { vault: o.vault, id: o.id, title: o.title, type: o.type, revision: o.revision } : null;
 }
 // Citations resolve in the chat's vaults; a prefix names one fragment there or none.
 function agentLinks(paths) {
@@ -2365,7 +2377,8 @@ const chatTab = id => viewTabs().find(t => t.view === 'agent' && (t.agent ? t.ag
 async function renderAgent(v) {
   v.ui.intro.textContent = 'Ask about your notes. The agent searches and reads your fragments to answer, and cites the ones it used. It can’t change anything.';
   v.agent ||= agentChat(v.ui.results, {
-    api, chatId: v.chatId, scope: agentScope, vaultNames: agentVaults, subject: agentSubject, links: agentLinks, clickHow,
+    api, chatId: v.chatId, rows: rowsIn, connection: v.connection,
+    scope: v.connection ? () => ({ vaults: agentVaults(v.connection.paths).filter(x => x.open), label: agentVaults(v.connection.paths).map(x => x.name).join(', ') }) : agentScope, vaultNames: agentVaults, subject: agentSubject, links: agentLinks, clickHow,
     notify: (message, act) => status(message, act),
     open: (id, how) => openChat(id, how, v), fresh: how => newChat(how), remove: deleteChat,
     changed: () => {
@@ -2662,7 +2675,8 @@ $('record').onclick = async () => {
   if (!speech.ready) await checkSpeech(); // whisper.cpp may have been installed since the app started
   if (speechPhase !== 'idle' || cur()?.saving) return;
   if (!speech.ready) return openSettings().catch(status);
-  voice.start();
+  if (!cur()) return;
+  speechTarget = { doc: cur(), range: cur().editor.range() }; voice.start();
 };
 $('cancel').onclick = () => voice.stop(true);
 // The nav opens its view in the current group; Ctrl+click opens it beside.
@@ -2671,7 +2685,7 @@ for (const b of $('sidebar').querySelectorAll('[data-view]')) {
 }
 document.addEventListener('keydown', e => {
   if (goTo.isOpen || $('bulkDialog').hasAttribute('open') || $('pinDialog').hasAttribute('open') || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
-  if (e.key === 'Escape' && phase === 'recording') return voice.stop(true);
+  if (e.key === 'Escape' && speechPhase !== 'idle') return voice.stop(true);
   const ctrl = (e.metaKey || e.ctrlKey) && !e.altKey, k = e.key.toLowerCase();
   if (cur() && !e.shiftKey && !e.isComposing &&
       ((!isMac && e.ctrlKey && !e.metaKey && !e.altKey && k === 'h') ||

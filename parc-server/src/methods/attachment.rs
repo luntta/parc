@@ -175,6 +175,7 @@ pub fn text(vault: &Path, params: Value) -> Result<Value, RpcError> {
             let text = ext.parts.get(part - 1)?;
             Some(serde_json::json!({
                 "part": part,
+                "revision": parc_core::fragment::content_revision(text.as_bytes()),
                 "label": ext.unit.format_ref(part, Some(text)),
                 "text": text,
             }))
