@@ -408,7 +408,7 @@ Files that can't be read as fragments (an unresolved merge conflict, a sync tool
 
 ## Desktop capture prototype
 
-[`parc-desktop/`](parc-desktop/README.md) is an Electron workspace for Linux and macOS. Browse opened vaults, search and follow fragment links, edit Markdown in place, or dictate a capture with a local whisper.cpp model. See the desktop README for development setup.
+[`parc-desktop/`](parc-desktop/README.md) is an Electron workspace for Linux and macOS. Browse opened vaults, search and follow fragment links, edit Markdown in place, or dictate a capture with a local whisper.cpp model. See the desktop README for the [Arch Linux package](parc-desktop/README.md#install-on-arch-linux-x86-64) or [development setup](parc-desktop/README.md#start-from-source).
 
 ## Terminal UI
 

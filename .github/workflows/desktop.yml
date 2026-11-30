@@ -5,6 +5,7 @@ on:
     branches: [main, desktop-workspace]
     paths:
       - 'parc-desktop/**'
+      - 'pkg/linux/**'
       - 'parc-core/**'
       - 'parc-server/**'
       - 'parc-cli/**'
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - 'parc-desktop/**'
+      - 'pkg/linux/**'
       - 'parc-core/**'
       - 'parc-server/**'
       - 'parc-cli/**'
@@ -38,7 +40,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: parc-desktop/package-lock.json
-      - run: cargo build --locked -p parc-cli -p parc-server
+      - name: Stage the Linux desktop and check its private CLI and server
+        run: |
+          ../pkg/linux/build-image.sh "$RUNNER_TEMP/parc-linux"
+          node ../pkg/linux/check-image.cjs "$RUNNER_TEMP/parc-linux"
       - run: npm ci
       - run: npm run build && npm run lint:ui && npm test
       - name: Prepare the virtual display

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=parc Quick Capture
+Comment=Capture a fragment in a local parc vault
+Exec=parc-capture --capture
+Icon=accessories-text-editor
+Terminal=false
+NoDisplay=true

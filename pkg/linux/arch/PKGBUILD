@@ -1,0 +1,28 @@
+# Local build recipe: run makepkg in this directory inside a parc checkout.
+pkgname=parc-capture
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Local-first desktop workspace and Quick Capture for parc"
+arch=('x86_64')
+url='https://github.com/luntta/parc'
+license=('LicenseRef-OSaasy')
+depends=('alsa-lib' 'gtk3' 'libcups' 'libxkbcommon' 'mesa' 'nss' 'libxdamage' 'libxrandr')
+makedepends=('cargo' 'nodejs>=22.13.0' 'npm')
+optdepends=('xdg-desktop-portal: Wayland global shortcuts (requires a supporting desktop backend)'
+            'xdg-desktop-portal-hyprland: Hyprland shortcut backend'
+            'xdg-desktop-portal-gtk: GTK fallback portal on Hyprland'
+            'libsecret: system keyring support')
+options=('!strip' '!debug' '!lto')
+
+build() {
+  rm -rf -- "${srcdir:?}/image"
+  "$startdir/../build-image.sh" "$srcdir/image"
+}
+
+check() {
+  node "$startdir/../check-image.cjs" "$srcdir/image"
+}
+
+package() {
+  cp -a -- "$srcdir/image/." "$pkgdir/"
+}

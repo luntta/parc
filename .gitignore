@@ -14,3 +14,8 @@ docs/_site/
 .parc/
 .parc/inbox/
 /parc-desktop/native/parc-speech-worker
+
+# Local makepkg build and installable package
+/pkg/linux/arch/src/
+/pkg/linux/arch/pkg/
+/pkg/linux/arch/*.pkg.tar.*

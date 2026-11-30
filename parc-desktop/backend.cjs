@@ -19,8 +19,12 @@ function run(file, args, input = '', timeout = 15000, signal) {
   });
 }
 
-// Prefer the newest local cargo build (release wins ties), falling back to PATH.
+// A Linux install must use its matching private binaries, never a different version on PATH.
+// In development, prefer the newest local cargo build (release wins ties), then PATH.
 function binary(name) {
+  if (process.platform === 'linux' && process.versions.electron && require('electron').app?.isPackaged) {
+    return path.join(process.resourcesPath, 'bin', name);
+  }
   const candidates = ['release', 'debug']
     .map(dir => path.join(__dirname, '..', 'target', dir, name))
     .map(file => { try { return { file, mtime: statSync(file).mtimeMs }; } catch { return null; } })

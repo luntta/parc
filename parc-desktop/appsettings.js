@@ -24,7 +24,7 @@ export function appSettings({ api, el, status, cleanError, speech, checkSpeech, 
     const where = speech().language && speech().language !== 'auto' ? ` in ${languageName(speech().language)}` : '';
     $('speechState').textContent = speech().ready ? speech().warning || `Ready to dictate${where}.` : speech().problem || 'Not set up.';
     $('speechState').dataset.tone = speech().ready && !speech().warning ? 'ok' : 'warn';
-    const asked = `Asked the desktop for ${view.quickCaptureShortcut}. Wayland desktops don’t say whether they agreed: if it does nothing, bind the command below instead.`;
+    const asked = `Asked the desktop for ${view.quickCaptureShortcut}. Try it with parc running. If it doesn’t open Quick Capture, bind the command below in your desktop’s shortcut settings.`;
     $('shortcutState').textContent = view.shortcut?.error || (view.shortcut?.asked ? asked : view.shortcut?.active ? `${view.quickCaptureShortcut} opens quick capture.` : 'Leave empty for none.');
     $('shortcutState').dataset.tone = view.shortcut?.error ? 'error' : view.shortcut?.asked ? 'warn' : '';
     $('captureCommand').textContent = view.captureCommand;

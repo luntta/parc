@@ -13,7 +13,7 @@ Recall and Steps 3–4 updated 2026-11-29; other sections last reviewed 2026-11-
   - real microphone recording and transcription tested and confirmed working
 - **Capture from anywhere, the desktop half** (2026-11-24; Super+N verified 2026-11-25):
   - Hotkey to window, measured on Hyprland: about 140 ms with the app running, 230 ms from a cold start, 300 ms with the app's files dropped from the disk cache. The text box has focus by then. No background mode is needed, so there isn't one.
-  - The app's own shortcut doesn't work on Hyprland: the desktop portal refuses it because there is no installed `parc-capture.desktop`, yet Electron reports success. Settings now says the desktop was only asked, and offers the launch command with **Copy**.
+  - In the development launch, the app's own shortcut doesn't work on Hyprland: the desktop portal refuses it because there is no installed `parc-capture.desktop`, yet Electron reports success. Settings now says the desktop was only asked, and offers the launch command with **Copy**.
   - A Hyprland binding (Lua) that focuses an open capture window or opens one, and a window rule that floats, centres and pins it: in `parc-desktop/README.md`. Tested and verified with a real `Super+N` keypress.
 - **Recall, step 1: the benchmark** (2026-11-24):
   - `cargo test -p parc-core --test recall_bench` loads every `parc-core/tests/fixtures/recall/*.json` into one temporary vault, with real ULIDs dated by `created_at`. It then scores each case and compares the result with the committed `scorecard-lexical.txt`. `PARC_RECALL_BLESS=1` saves a new scorecard.
@@ -129,8 +129,8 @@ Read the acceptance checks with `parc show <id>`, or list the tickets with `parc
 - **Desktop ergonomics**: persist window bounds and maximized state across restarts, zoom controls (`Ctrl+`/`-`/`0`), **Export / Print** (resolving `[[ULID]]`s to titles via `parc-core`), and an opt-in autosave toggle alongside explicit revisions.
 - **Maintainability**: split `renderer.js` into focused modules and add `tsc --noEmit --allowJs --checkJs` static checking.
 - **Packaging & OS integration**:
-  - Desktop installer shipping `parc-capture.desktop` (so the Wayland portal knows the app and global shortcuts work natively) and bundled release `parc` + `parc-server` binaries.
-  - Bundle `whisper-cli` in the packaged app (dictation step 4; waits on the installer).
+  - **Started with Linux** (`01M86Y2SNPVEJP908PJVCMZWQH`): the [Arch installer](../parc-desktop/README.md#install-on-arch-linux-x86-64) ships the Quick Capture desktop entry, a reverse-DNS portal identity, and private release `parc` + `parc-server` binaries.
+  - Next (`01M8M9AJ5T64RSQJA99M56WPKB`): bundle `whisper-cli` for local dictation. List the packaging tickets with `parc list todo --tag step-5`.
 
 ### 6. Inbox: files you throw in
 

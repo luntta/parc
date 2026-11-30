@@ -36,9 +36,20 @@ A failed startup leaves the last saved workspace alone. If a layout is missing a
 
 Slow document lookups use a separate, on-demand server without background indexers. If a write receives no confirmation, check the fragment or vault before retrying: it may already have been saved. The app does not replay that write automatically.
 
-## Start
+## Install on Arch Linux (x86-64)
 
-From the repository root, with Rust and Node 22.12+:
+From a checkout with `base-devel` installed:
+
+```sh
+cd pkg/linux/arch
+makepkg -si
+```
+
+This builds from the Cargo and npm lockfiles and installs a pacman-managed **parc Capture** launcher. Choose **Quick Capture** from its launcher actions, or run `parc-capture --capture` directly. The package includes Electron and private release copies of `parc` and `parc-server`; it does not replace your command-line installation or edit compositor bindings. Quit any running development copy before launching the installed app: both use the same profile, vault registry and drafts. To remove the package, run `sudo pacman -R parc-capture`; vaults and settings are not package files. Dictation still needs a separate `whisper-cli`.
+
+## Start from source
+
+From the repository root, with Rust and Node 22.13+:
 
 ```sh
 cargo build -p parc-cli -p parc-server
@@ -47,7 +58,7 @@ npm ci
 npm start
 ```
 
-The default vault is `prototype/.parc` under Electron’s user data directory. Hover over a vault in the switcher to see its path; each vault's mark has its own colour. If parc's global vault (`~/.parc`) exists, the switcher offers it by name. **Open vault folder…** accepts an existing `.parc` or its parent; only open trusted vaults, because writes run vault hooks. Opened vaults are remembered locally, not discovered by scanning your machine. **All opened vaults** combines fragment lists without merging the vaults. New captures in that view require an explicit destination; existing fragments always save back to their original vault. Writes use the standard `fragment.create` / `fragment.update` RPCs and preserve type-specific metadata; every write names the revision it was based on (`expected_revision`), so a newer save from elsewhere is never silently overwritten. The app prefers `../target/debug/{parc,parc-server}`, falling back to PATH.
+The default vault is `prototype/.parc` under Electron’s user data directory. Hover over a vault in the switcher to see its path; each vault's mark has its own colour. If parc's global vault (`~/.parc`) exists, the switcher offers it by name. **Open vault folder…** accepts an existing `.parc` or its parent; only open trusted vaults, because writes run vault hooks. Opened vaults are remembered locally, not discovered by scanning your machine. **All opened vaults** combines fragment lists without merging the vaults. New captures in that view require an explicit destination; existing fragments always save back to their original vault. Writes use the standard `fragment.create` / `fragment.update` RPCs and preserve type-specific metadata; every write names the revision it was based on (`expected_revision`), so a newer save from elsewhere is never silently overwritten. A development launch uses the newest local Cargo build (release wins ties), then PATH. The installed Linux app uses only its bundled pair.
 
 ### Moving around
 
@@ -127,11 +138,13 @@ A small window over whatever you're doing: pick a vault and fragment type, write
 
 A second launch hands `--capture` to the running app; with none running it opens only the capture window. Either way it is quick enough that the app doesn't need to keep running in the background: on Hyprland the window appeared about 140 ms after the command with the app running, about 230 ms from a cold start, and about 300 ms with the app's files dropped from the disk cache, as after login. The text box has focus by the time the window shows.
 
-On Wayland, bind that command in the desktop's own shortcut settings: **Settings → Quick capture** shows it with a **Copy** button. The app's own shortcut goes through the desktop portal, which may refuse it without saying so (Hyprland's refuses apps it can't match to an installed `.desktop` file, as with `npm start`), so Settings only says the desktop was asked. On X11, macOS and Windows, Electron registers the app's own shortcut directly and says when it can't.
+On Wayland, saving a shortcut asks the desktop portal to bind it; this Electron version cannot confirm the result. The portal shortcut works only while parc is running. To open Quick Capture even after quitting parc, bind the launch command in the desktop’s own settings (**Settings → Quick capture → Copy**). On X11, macOS and Windows, Electron registers the shortcut directly.
 
 ### Hyprland
 
-Hyprland 0.56 reads Lua. Add this to your config (on Omarchy, `~/.config/hypr/bindings.lua`), with the command from Settings:
+**Portal (installed app):** with `xdg-desktop-portal-hyprland` and the normal GTK fallback portal running, set a shortcut in parc, save, and run `hyprctl globalshortcuts`. Copy the full ID from the row for parc Capture, e.g. `fi.luntta.parc.Capture:<profile-specific prefix>-Alt+Shift+K`. The prefix is not portable between profiles, and changing the accelerator changes the ID. Bind it with `hl.bind("SUPER + N", hl.dsp.global("<full ID from hyprctl>"))`, then press the key with parc running. This path opens the capture window without launching a second process. If the ID is absent, use the launch command instead.
+
+**Command (including cold start):** Hyprland 0.56 reads Lua. Add this to your config (on Omarchy, `~/.config/hypr/bindings.lua`), with the command from Settings:
 
 ```lua
 -- Quick capture on Super+N: focus the capture window if it's open, otherwise open one.
@@ -139,7 +152,7 @@ Hyprland 0.56 reads Lua. Add this to your config (on Omarchy, `~/.config/hypr/bi
 local parc_capture = "<the command from Settings → Quick capture>"
 hl.bind("SUPER + N", function()
   for _, window in ipairs(hl.get_windows()) do
-    if window.class == "parc-capture" and window.title == "Quick capture — parc" then
+    if window.class == "fi.luntta.parc.Capture" and window.title == "Quick capture — parc" then
       return hl.dispatch(hl.dsp.focus({ window = "address:" .. window.address }))
     end
   end
@@ -148,12 +161,12 @@ end, { description = "parc quick capture" })
 
 -- Float it over whatever you're doing, centred, on every workspace. Without this it tiles.
 hl.window_rule({
-  match = { class = "^parc-capture$", title = "^Quick capture — parc$" },
+  match = { class = [[^fi\.luntta\.parc\.Capture$]], title = "^Quick capture — parc$" },
   float = true, center = true, size = { 620, 440 }, pin = true,
 })
 ```
 
-Both match the capture window by its title, `Quick capture — parc`; the main window shares the `parc-capture` class. Check the config with `hyprctl configerrors`.
+Both match the capture window by its title, `Quick capture — parc`; the main window shares the installed class `fi.luntta.parc.Capture`. For `npm start`, use the development class `parc-capture` instead. Check the config with `hyprctl configerrors`.
 
 ## Agent (optional)
 
@@ -223,4 +236,4 @@ npm run test:smoke   # requires a graphical session
 
 The smoke test runs in named sections: a pass lists them, a failure names the one it happened in. The sections build on each other, so a run stops at its first failure. It opens a temporary Electron window with a synthetic microphone and a stub recognizer. It checks that the app starts on Pulse, records, converts the recording to WAV in the renderer, saves, reopens and edits Markdown, searches the new revision, captures a todo and toggles it, reloads after an outside save, restores a draft across a window reload, checks cross-vault browsing, save routing and both graphs, then opens a fragment from Go to… (checking its preview), greps for a heading and opens the match, greps a PDF's page and a Markdown document's section and opens each there with the text found, filters the sidebar, groups it by type and by tag, folds a group and sorts by title and by creation, moves a todo across its board by drag and drop and by Shift+→ and undoes it, places a risk on the matrix and steps it down a row, switches to the risk board and opens it from Pulse, restores a version from History, archives and trashes with Undo, searches as it types and saves from the quick capture window, copies the quick capture command in Settings, previews a theme and cancels it, then adds two dictation languages (saving Dark with them) (checking the model list and its recommendation) and dictates in each, and writes a draft whose related fragments appear with their reasons and marked excerpts, keep their places as the draft grows, open in place and link into the draft. Around the first dictation it checks the panel's two empty states. It then works with tabs: closing all of them (each unsaved one asks), previews that the next click replaces, keeping one, opening beside, moving a tab between groups by key and by drag (to a new group, and along a strip), dropping a fragment from the list, closing and reopening, going to a group by key, and the layout and an unsaved draft in a split coming back after a reload. Last, it signs in to a fake ChatGPT from the Agent view, asks a question, checks the search the agent made and opens the fragment its answer cites; then it starts a new chat, goes back to the saved one (its tab, then in place once that is closed), asks a follow-up, finds it again after a reload, and deletes it and undoes that. Then it switches a new chat to GitHub Copilot, signs in through a fake github.com (checking the code it shows), asks a question on a fake Copilot SDK, and checks that the list marks each chat's provider. It does not test real speech accuracy, microphone hardware, or OpenAI's and GitHub's real sign-ins.
 
-Scope: a desktop workspace prototype, not a packaged installer. Recall comes from parc-server (`recall.context`), not from a desktop-only archive.
+Recall comes from parc-server (`recall.context`), not from a desktop-only archive.

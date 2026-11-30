@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { archive, speechConfig, speechLanguage, checkWav, transcribe } = require('../backend.cjs');
+const { archive, binary, speechConfig, speechLanguage, checkWav, transcribe } = require('../backend.cjs');
 const { draftStore } = require('../drafts.cjs');
 const models = require('../models.cjs');
 // The parc-server children never see a meaning model this computer may have downloaded.
@@ -69,8 +69,7 @@ test('workspace lists archived and non-note fragments and editing preserves thei
   await store.init();
   // Seed through the ordinary CLI; the workspace must interoperate with its files and index.
   const { execFileSync } = require('node:child_process');
-  const local = path.resolve(__dirname, '../../target/debug/parc');
-  const cli = require('node:fs').existsSync(local) ? local : 'parc';
+  const cli = binary('parc');
   const run = (...args) => execFileSync(cli, ['--vault', vault, ...args], { encoding: 'utf8' });
   run('new', 'todo', '--title', 'Buy supplies', '--body', 'Paper', '--status', 'open', '--tag', 'errand');
   const [todo] = await store.list();
