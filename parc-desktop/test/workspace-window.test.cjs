@@ -4,7 +4,34 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { canPlaceWindow, workspaceWindow } = require('../workspace-window.cjs');
+const { canPlaceWindow, workspaceWindow, zoomShortcut, zoomWorkspace } = require('../workspace-window.cjs');
+
+test('workspace zoom uses the platform modifier and the typed character, not the physical US key', () => {
+  for (const [platform, modifier] of [['linux', 'control'], ['darwin', 'meta']]) {
+    const key = (key, extra = {}) => zoomShortcut({ type: 'keyDown', key, [modifier]: true, ...extra }, platform);
+    assert.equal(key('+', { shift: true, code: 'Equal' }), 'in');
+    assert.equal(key('+', { code: 'NumpadAdd' }), 'in');
+    assert.equal(key('='), 'in');
+    assert.equal(key('-'), 'out');
+    assert.equal(key('0', { shift: true }), 'reset');
+    for (const extra of [{ type: 'keyUp' }, { [modifier]: false }, { isComposing: true }, { alt: true }, { control: true, meta: true }]) {
+      assert.equal(key('+', extra), undefined);
+    }
+    assert.equal(key(')', { shift: true, code: 'Digit0' }), undefined);
+  }
+});
+
+test('zoom steps are bounded, reversible, and reset to actual size', () => {
+  const contents = { zoomFactor: 1 };
+  zoomWorkspace(contents, 'in'); assert.equal(contents.zoomFactor, 1.2);
+  zoomWorkspace(contents, 'out'); assert.equal(contents.zoomFactor, 1);
+  for (let i = 0; i < 25; i++) zoomWorkspace(contents, 'out');
+  assert.equal(contents.zoomFactor, 0.25);
+  for (let i = 0; i < 25; i++) zoomWorkspace(contents, 'in');
+  assert.equal(contents.zoomFactor, 5);
+  assert.throws(() => zoomWorkspace(contents, 0), /Unknown/);
+  zoomWorkspace(contents, 'reset'); assert.equal(contents.zoomFactor, 1);
+});
 
 const primary = { x: 0, y: 24, width: 1440, height: 876 };
 const left = { x: -1920, y: 0, width: 1920, height: 1080 };

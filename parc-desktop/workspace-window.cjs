@@ -77,4 +77,25 @@ function workspaceWindow(file, screen, canPlace) {
   return { options, attach };
 }
 
-module.exports = { canPlaceWindow, workspaceWindow };
+function zoomShortcut(input, platform) {
+  if (input.type !== 'keyDown' || input.isComposing || input.alt) return;
+  if (platform === 'darwin' ? !input.meta || input.control : !input.control || input.meta) return;
+  // Use the character, not its US key position. "+" and "0" need Shift on some layouts.
+  switch (input.key) {
+    case '+': case '=': return 'in';
+    case '-': return 'out';
+    case '0': return 'reset';
+  }
+}
+
+function zoomWorkspace(contents, direction) {
+  // Match Electron's View menu: one zoom level is a factor of 1.2. Reset is always actual size.
+  switch (direction) {
+    case 'in': contents.zoomFactor = Math.min(5, contents.zoomFactor * 1.2); break;
+    case 'out': contents.zoomFactor = Math.max(0.25, contents.zoomFactor / 1.2); break;
+    case 'reset': contents.zoomFactor = 1; break;
+    default: throw new Error('Unknown workspace zoom command');
+  }
+}
+
+module.exports = { canPlaceWindow, workspaceWindow, zoomShortcut, zoomWorkspace };

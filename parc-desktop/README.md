@@ -77,6 +77,7 @@ The compose button beside the vault switcher starts a new capture. Below it, the
 | Key | Does |
 |-----|------|
 | Ctrl+K | Go to a fragment or command |
+| Ctrl with + (or =), −, or 0 | Zoom the workspace in, out, or back to 100%. Use ⌘ on macOS, or search for **zoom** in **Go to…**. The PDF toolbar zooms only the page. |
 | Ctrl+Shift+F | Search inside fragments (Go to… with `/`) |
 | Ctrl+N or + | New capture |
 | Ctrl+F or / | Search |

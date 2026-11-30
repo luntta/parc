@@ -2534,6 +2534,11 @@ function commands() {
   add('New vault…', () => switchScope('@create'), { icon: 'folderPlus', keywords: 'vault create init' });
   for (const v of vaults) if (v.removable) add(`Remove ${v.name} vault…`, () => closeVault(v.path), { icon: 'x', keywords: 'vault close forget' });
   add(side.collapsed ? 'Show sidebar' : 'Hide sidebar', toggleSidebar, { icon: 'sidebar', keys: `${mod} \\` });
+  const zoom = (label, direction, key, icon) => add(label, () => api.zoomWorkspace(direction).catch(status),
+    { icon, keys: `${mod} ${key}`, keywords: 'workspace zoom interface size', restoreFocus: true });
+  zoom('Zoom in on workspace', 'in', '+', 'zoomIn');
+  zoom('Zoom out of workspace', 'out', '−', 'zoomOut');
+  zoom('Reset workspace zoom to 100%', 'reset', '0', 'fit');
   add(openOnly ? 'Show every fragment in the list' : 'Show only open fragments in the list', toggleOpenOnly, { icon: 'check', keywords: 'filter done' });
   const sidebar = { icon: 'sort', keywords: 'sidebar list group sort order' };
   for (const [gr, label] of Object.entries({ type: 'Group the list by type', tag: 'Group the list by tag', none: 'Ungroup the list' })) {

@@ -19,7 +19,7 @@ const { writeJson } = require('./files.cjs');
 const { attachmentFile, safeFile, ULID_RE } = require('./attachment-file.cjs');
 const { positionStore } = require('./positions.cjs');
 const { vaultWatcher } = require('./vault-watch.cjs');
-const { canPlaceWindow, workspaceWindow } = require('./workspace-window.cjs');
+const { canPlaceWindow, workspaceWindow, zoomShortcut, zoomWorkspace } = require('./workspace-window.cjs');
 
 // Narrow scheme for raster image previews inside opened vaults' attachments/ directories (never arbitrary files).
 protocol.registerSchemesAsPrivileged([
@@ -63,9 +63,15 @@ function openWindow() {
     title: 'parc Capture', autoHideMenuBar: true, show: false,
     frame: !transparentWindows, transparent: transparentWindows, backgroundColor: windowBackground(), webPreferences });
   guard(window);
-  // Ctrl+W (⌘W) closes a tab, not the window: the menu's shortcut stands aside and the page handles the key.
   const contents = window.webContents;
-  contents.on('before-input-event', (_event, input) => {
+  contents.on('before-input-event', (event, input) => {
+    const zoom = zoomShortcut(input, process.platform);
+    if (zoom) {
+      event.preventDefault(); // before CodeMirror or the View menu can also handle the keystroke
+      zoomWorkspace(contents, zoom);
+      return;
+    }
+    // Ctrl+W (⌘W) closes a tab, not the window: let the page handle it instead of the menu.
     contents.setIgnoreMenuShortcuts(input.type === 'keyDown' && (input.control || input.meta) && !input.alt && input.key.toLowerCase() === 'w');
   });
   // Drafts survive a restart; only work that cannot be resumed holds the window open.
@@ -603,6 +609,10 @@ else app.whenReady().then(() => {
     clipboard.writeText(value);
   });
   handle('open-capture', () => openCapture());
+  handle('workspace-zoom', function (direction) {
+    if (this !== window) throw new Error('Workspace window required');
+    zoomWorkspace(this.webContents, direction);
+  });
   // Renderer-initiated navigation is blocked; retry only the registered workspace's current page.
   handle('retry-workspace', function () {
     if (this === window) this.webContents.reload();

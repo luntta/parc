@@ -53,7 +53,7 @@ function lineText({ text, ranges }) {
 const partRef = l => l.label?.startsWith('§') ? `§ ${l.part}` : l.label || `${l.part}`;
 
 /**
- * fragments(): rows to rank. commands(): [{ label, run, icon?, glyph?, keys?, keywords? }].
+ * fragments(): rows to rank. commands(): [{ label, run, icon?, glyph?, keys?, keywords?, restoreFocus? }].
  * describe(row): short facts for a list row; facts(row): the preview's facts, as strings.
  * open(row, at?, how?): open a fragment, at = { line, column, pattern, attachment?, part? } to show a grep match
  * (in the body, or in that attachment's part); how.side opens it beside.
@@ -232,7 +232,7 @@ export function palette({ fragments, commands, describe, facts = r => [describe(
   function choose(i, side = false) {
     const item = items[i];
     if (!item) return;
-    close(false);
+    close(item.kind === 'command' && item.c.restoreFocus === true);
     if (item.kind === 'command') item.c.run();
     else open(item.r, item.kind === 'line' ? { line: item.l.line, column: item.l.column, pattern: item.pattern, attachment: item.l.attachment, part: item.l.part } : undefined, { side });
   }

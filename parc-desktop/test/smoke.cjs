@@ -80,6 +80,8 @@ async function check() {
   // build on each other (later ones use what earlier ones saved), so the run stops at its first failure.
   const section = name => { const now = Date.now(); if (sections.at(-1)) sections.at(-1).ms = now - sections.at(-1).start; sections.push({ name, start: now }); };
   const press = (keyCode, modifiers) => { for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode, modifiers }); };
+  const modKey = process.platform === 'darwin' ? 'meta' : 'control';
+  const zoomIs = factor => eventually(() => Math.abs(win.webContents.zoomFactor - factor) < 0.001);
   await until(`document.querySelector("#empty")?.textContent.startsWith("No fragments yet") && ${idle}`);
   section('Page security: a fresh style nonce');
   // The page's style nonce is a fresh one, not the one index.html names: a <style> carrying that one isn't applied,
@@ -252,6 +254,22 @@ async function check() {
   await until('document.querySelector(".palette-none")?.textContent.startsWith("No fragment contains")');
   await paletteKey('Escape');
   await until('document.querySelector(".palette").hidden');
+  section('Workspace zoom from the focused editor and Go to…');
+  const focusedEditor = 'document.activeElement === document.querySelector("[data-current] .cm-content")';
+  await js('document.querySelector("[data-current] .cm-content").focus()');
+  const editorText = await js('document.activeElement.textContent');
+  press('=', [modKey]); await zoomIs(1.2);
+  press('=', [modKey, 'shift']); await zoomIs(1.44);
+  press('-', [modKey]); await zoomIs(1.2);
+  press('0', [modKey]); await zoomIs(1);
+  assert.equal(await js(focusedEditor), true);
+  assert.equal(await js('document.activeElement.textContent'), editorText);
+  for (const [command, factor] of [['Zoom out of workspace', 1 / 1.2], ['Zoom in on workspace', 1], ['Zoom in on workspace', 1.2], ['Reset workspace zoom to 100%', 1]]) {
+    await goTo('>' + command);
+    assert.equal(await js('document.querySelector(".palette-item[aria-selected=true] .palette-label")?.textContent'), command);
+    await paletteKey('Enter'); await zoomIs(factor);
+    assert.equal(await js(focusedEditor), true);
+  }
   section('Sidebar filter, grouping and order');
   // The sidebar filters by words, by the search language, and to open work.
   const filter = async text => { await js(`{ const f = document.querySelector("#filter"); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event("input", { bubbles: true })); }`); await delay(400); };
@@ -383,12 +401,16 @@ async function check() {
   await js('{ const q = document.querySelector("[data-current] .query"); q.value = "ferry office"; q.dispatchEvent(new Event("input", { bubbles: true })); }');
   await until('document.querySelector("[data-current] .view-out .row-title")?.textContent === "Call the ferry office"');
   section('Quick capture window');
+  await js('window.parc.zoomWorkspace("in")');
   // The capture's own renderer uses the fake microphone and local recognizer, not the workspace editor.
   await js('document.querySelector("#quickCapture").click()');
   let quick; await eventually(async () => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
   await eventually(() => quick.webContents.executeJavaScript('document.querySelector("#qType")?.options.length > 1'));
   const qjs = code => quick.webContents.executeJavaScript(code, true);
   const quntil = code => eventually(() => qjs(code));
+  assert.equal(quick.webContents.zoomFactor, 1, 'Quick Capture did not inherit workspace zoom');
+  await assert.rejects(qjs('window.parc.zoomWorkspace("out")'), /Workspace window required/);
+  await zoomIs(1.2); await js('window.parc.zoomWorkspace("reset")');
   await qjs('document.querySelector("#qVault").value = document.querySelector("#qVault").options[0].value; document.querySelector("#qType").value = "idea"; document.querySelector("#qTitle").value = "Ferry timetable as a widget"; const body = document.querySelector("#qBody"); body.value = "Keep old."; body.setSelectionRange(5,8); body.dispatchEvent(new Event("input"))');
   const record = 'document.querySelector("#qRecord button").click()', recording = '!document.querySelector("#qCancel").hidden';
   const modelPath = process.env.PARC_WHISPER_MODEL;
@@ -760,7 +782,6 @@ async function check() {
   assert.ok(!(await other.list()).some(r => r.title === 'Harbour sketch'));
   assert.equal(await js(`${otherBody}.textContent`), otherBefore);
   section('Markdown shortcuts, GFM tables and heading navigation');
-  const modKey = process.platform === 'darwin' ? 'meta' : 'control';
   const hasDraftText = text => `(async () => (await Promise.all((await window.parc.recoverableDrafts()).map(id => window.parc.loadDraft(id)))).some(d => d?.body.includes(${JSON.stringify(text)})))()`;
   await js(`${activeBody}.focus()`); press('A', [modKey]); await delay(80);
   await win.webContents.insertText('# Overview\n\n```md\n# Example only\n```\n\n## Tasks\n\n| Left | Right |\n| --- | --- |\n| a | b |\n\n- parent\n- child');
@@ -1091,6 +1112,12 @@ async function check() {
   await js("for (let i=0; i<18; i++) document.querySelector('[data-current] [aria-label=\"Zoom in\"]').click()");
   await until('!!document.querySelector("[data-current] .pdfViewer .page canvas")');
   const afterZoom = await geometry();
+  await zoomIs(1); // PDF toolbar buttons zoom the page, not the workspace
+  const pdfScale = () => js('document.querySelector("[data-current] .pdfViewer").style.getPropertyValue("--scale-factor")');
+  const manualScale = await pdfScale(); assert.ok(parseFloat(manualScale) > 0);
+  press('-', [modKey]); await zoomIs(1 / 1.2);
+  assert.equal(await pdfScale(), manualScale, 'the workspace shortcut preserves the manual PDF scale');
+  press('0', [modKey]); await zoomIs(1);
   for (let i = 0; i < 2; i++) {
     const gx = afterZoom[i][0] / beforeZoom[i][0], gy = afterZoom[i][1] / beforeZoom[i][1];
     assert.ok(gx > 1.5 && Math.abs(gx / gy - 1) < 0.01, 'uniform PDF zoom: ' + JSON.stringify({beforeZoom, afterZoom}));
