@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=parc Capture
+Comment=Browse and edit a local parc vault
+Exec=parc-capture
+Icon=accessories-text-editor
+Terminal=false
+Categories=Office;
+StartupWMClass=fi.luntta.parc.Capture
+Actions=QuickCapture;
+
+[Desktop Action QuickCapture]
+Name=Quick Capture
+Exec=parc-capture --capture

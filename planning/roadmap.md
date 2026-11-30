@@ -1,6 +1,6 @@
 # Roadmap: what's next
 
-Updated 2026-11-26. From a ranked list of what would make parc a world-class app.
+Recall and Steps 3–4 updated 2026-11-29; other sections last reviewed 2026-11-26.
 
 ## Done
 
@@ -13,11 +13,11 @@ Updated 2026-11-26. From a ranked list of what would make parc a world-class app
   - real microphone recording and transcription tested and confirmed working
 - **Capture from anywhere, the desktop half** (2026-11-24; Super+N verified 2026-11-25):
   - Hotkey to window, measured on Hyprland: about 140 ms with the app running, 230 ms from a cold start, 300 ms with the app's files dropped from the disk cache. The text box has focus by then. No background mode is needed, so there isn't one.
-  - The app's own shortcut doesn't work on Hyprland: the desktop portal refuses it because there is no installed `parc-capture.desktop`, yet Electron reports success. Settings now says the desktop was only asked, and offers the launch command with **Copy**.
+  - In the development launch, the app's own shortcut doesn't work on Hyprland: the desktop portal refuses it because there is no installed `parc-capture.desktop`, yet Electron reports success. Settings now says the desktop was only asked, and offers the launch command with **Copy**.
   - A Hyprland binding (Lua) that focuses an open capture window or opens one, and a window rule that floats, centres and pins it: in `parc-desktop/README.md`. Tested and verified with a real `Super+N` keypress.
 - **Recall, step 1: the benchmark** (2026-11-24):
   - `cargo test -p parc-core --test recall_bench` loads every `parc-core/tests/fixtures/recall/*.json` into one temporary vault, with real ULIDs dated by `created_at`. It then scores each case and compares the result with the committed `scorecard-lexical.txt`. `PARC_RECALL_BLESS=1` saves a new scorecard.
-  - 12 cases: the ferry case, the same idea in other words 1 and 3 years later, two notes that disagree, a noisy dictated capture, Finnish↔English pairs, a Finnish pair where inflection leaves no word in common, a tagged pair, a control case that shares words, and four captures with nothing related.
+  - Original fixtures: the ferry case, the same idea in other words 1 and 3 years later, two notes that disagree, a noisy dictated capture, Finnish↔English pairs, a Finnish pair where inflection leaves no word in common, a tagged pair, a control case that shares words, and four captures with nothing related. See the [current count and scorecards](#1-recall) below.
   - `parc_core::recall` is the first retriever. It ranks by shared words (full-text index, BM25), shared tags and links, merges the rankings by reciprocal rank, and needs a link, a shared tag or two shared words before it returns anything.
   - Baseline: **1 of 11** sources found (only the control) and **3 of 4** correct abstentions. The client pitch matches a football pitch. Most sources the baseline misses share no words with their capture; the scorecard says which words each one shares.
 - **Recall, step 2: one call for the evidence** (2026-11-24):
@@ -70,27 +70,14 @@ Updated 2026-11-26. From a ranked list of what would make parc a world-class app
   - **Promote / Convert Type & Templates**: `fragment.promote` JSON-RPC + saved-fragment type switcher dropdown + `Go to…` conversion commands; untouched new captures pre-fill `<vault>/templates/<type>.md` without marking dirty or prompting on close.
   - **Trash, Vault Health, Vault Management & Actionable Pulse** (`views.js`): Trash view (`trash.list`, `trash.purge`, Restore & Empty), Vault health view (`vault.doctor` clickable findings + `vault.reindex`), **New vault…** and **Remove vault…** (files on disk untouched), and daily-review Pulse sections (**Needs attention**, **Stale open work**, **From the archive**).
 
-## Next
-
 ### 1. Recall
 
-The feature that sets parc apart, and the product test in [ai-second-brain.md](ai-second-brain.md): dictate a thought, then find a related note from two years ago that used different words.
+**Done — 2026-11-29.** Saved fragments and unsaved drafts use the same retriever through the CLI, JSON-RPC, read-only MCP, and the editor's Related panel. The local multilingual model can find older notes even when the wording or language changes. Quick Capture's Related strip is a separate Step 3 deliverable.
 
-Each step can be reviewed on its own:
-
-1. ~~Benchmark~~ (done, above).
-2. ~~`recall.context`~~ (done, above).
-3. ~~A local multilingual embedding model~~ (done, above). Follow-ups:
-   - CI never runs the meaning scorecard (no model there); cache the 480 MB download in CI, or run it before each release.
-   - Keep vectors in memory in a long-running server: at 10,000 notes, reading them from SQLite is most of the 20 ms meaning adds.
-   - Batch several notes per forward pass when filling, so weights are read once per batch rather than once per note (filling is memory-bound).
-   - The benchmark has 12 cases and decided both thresholds; add cases (more paraphrases, longer notes, Finnish↔English) before tuning further.
-   - Deleting the model takes effect when parc restarts; the servers keep it loaded until then.
-4. ~~The Related panel~~ (done, above). Still to do:
-   - the quick capture window (`Super+N`) has no panel yet (covered under step 3 below)
-   - ~~a long-running `parc-server` child~~ (done in Step 1 above)
-
-Cheap lexical improvements were measured (see step 3 above): tied tag and link ranks kept, prefix matching dropped.
+- **Final benchmark:** six new cases brought the original 14 to **20**, without changing the model or thresholds. [Lexical recall](../parc-core/tests/fixtures/recall/scorecard-lexical.txt) finds **2/15** expected sources and abstains **5/6** times; [semantic recall](../parc-core/tests/fixtures/recall/scorecard-meaning.txt) finds **9/15** and abstains **6/6** times. Rust CI checks the pinned model's hashes and requires the semantic scorecard and tokenizer tests. To reproduce locally with the model installed: `PARC_RECALL_REQUIRE_MODEL=1 cargo test --locked -p parc-core --test recall_bench --test tokenizer`.
+- **Ranking fixes:** a common tag still counts when more than 50 candidates tie; matches due only to diacritic folding no longer earn an exact-word boost.
+- **Follow-up idea, not a release blocker:** distinguish ranking misses from evidence-cutoff misses (Parc idea `01M8KKKKZ8PFEGSM53JM0KV0K1`). The kettle source ranked second but fell below the cutoff; the reminder analogy ranked 28th. Compare changes on fresh labeled cases, tracking unwanted suggestions as well as hits and correct abstentions.
+- **Deferred engineering work:** cache vectors in long-running servers, batch multiple notes per model pass, and unload a deleted model without a restart.
 
 ### 2. ~~Agent~~ (done)
 
@@ -98,34 +85,54 @@ Core Agent view (Sign in with ChatGPT, GitHub Copilot provider, read-only MCP va
 
 ### 3. Writing, Navigation & Quick Capture Craft
 
-Where daily writing happens — turning `parc-desktop` into a fast, low-friction writing environment:
+**Done — 2026-11-29.** All nine desktop todos were implemented in separate commits. Quick Capture uses local stop-to-transcribe dictation; the [live transcription experiment](live-dictation.md) remains separate. No TUI changes.
 
-- **Elevate the Markdown editor (`editor.js`)**:
-  - In-document Find & Replace (without losing fast vault-wide Search).
-  - Clickable external links (`http:`/`https:`/`mailto:` validated via a narrow `open-external` IPC).
-  - `#tag` autocomplete in the body and `[[Create new…]]` when typing a wiki-link that doesn't exist yet.
-  - Formatting shortcuts & ergonomics: `Ctrl+B` bold, `Ctrl+I` italic, ``Ctrl+` `` code, `Ctrl+L` toggle checkbox, `Tab`/`Shift+Tab` list indent, GFM table styling, and a toggleable heading **Outline** for long notes.
-- **Backlinks with context**: split outgoing links vs. incoming **Backlinks** under the editor, showing the quoting line/snippet from each fragment that links here.
-- **First-class Quick Capture (`capture.html`, `capture.js`)**: add **Dictate**, `#tag` / `[[link]]` helpers, quick tag/due/priority controls, and a compact **Related** strip so `Super+N` → capture/speak → see older context → save works in one stroke.
-- **Saved Searches & Bulk Actions**: pin frequent DSL queries in the sidebar as smart views (e.g. `due:this-week`, `type:todo priority:high`), and multi-select fragments to batch-tag, batch-archive, change status, or trash.
+Quick Capture now supports local dictation, a two-result Related strip, tag and link helpers, and schema-aware metadata (items 1–3). The editor now supports Find & Replace, external links, tag completion and creating missing wiki-link targets (items 4–5). Formatting shortcuts, GFM table styling and the heading outline are implemented (item 6). Saved fragments now separate outgoing links from backlinks and show the referring line when available (item 7). Sidebar pins reopen saved DSL searches in their original scope (item 8). Reviewed sidebar selections support tagging, status changes, archive and trash; conflicts and skipped items stay selected for retry (item 9). In the project vault, `parc list todo --tag step-3` shows the completed todos.
+
+| Order | Deliverable and check | Parc todo |
+| --- | --- | --- |
+| 1 | Dictate into Quick Capture; Stop inserts at the selection, Escape discards the recording, and only Save creates a fragment. | `01M8KKYV0YMDT3Y781MCDXEYQS` |
+| 2 | Show compact Related evidence in Quick Capture; keep typing and saving independent of recall and exclude results from a previously selected vault. | `01M8KKYV2APWT29QF9TVAGQS2E` |
+| 3 | Add Quick Capture tag/link helpers and schema-aware tag/due/priority controls; carry metadata through draft recovery and Save. | `01M8KKYV2N1E2A6GB3XB8XJPJY` |
+| 4 | Find & Replace in the active editor, independently of vault-wide Search, with Undo. | `01M8KKYV2XYZ4BRWFVEH23J1Y4` |
+| 5 | Follow validated external links; complete tags and explicitly create missing wiki-link targets without losing the draft. | `01M8KKYV35Y33PZSR2PEW6FQE9` |
+| 6 | Add formatting keys, table styling and a navigable heading outline; preserve source and Undo. | `01M8KKYV3DQ39X8J32VVR4MMGV` |
+| 7 | Split outgoing links from backlinks and show the referring line when available. | `01M8KKYV3NFBVHT275989K3508` |
+| 8 | Pin and reopen vault-scoped DSL searches, including after restart. | `01M8KKYV3XDNNGPC8NWZPQPN2A` |
+| 9 | Batch-tag, change status, archive or trash a selection; validate revisions and schemas and report partial failures. | `01M8KKYV45ASG1MCM2QEXGKZPT` |
+
+## Next
 
 ### 4. Agent & Dictation Loop
 
-- **Close the Agent → Vault loop (`agent.js`, `agent.cjs`)**:
-  - **Save as fragment** (with verified `[[ID]]` provenance through `ops::Writer`, step 5 of [ai-second-brain.md](ai-second-brain.md)) and **Copy Markdown** on every answer.
-  - Tool-output context pruning for long chats, multi-fragment `@` pinning in the composer, and a **"Synthesize connection"** button on the Related panel.
-  - Optional extra providers (API key for Anthropic / OpenAI-compatible endpoints, local model server) and measuring the agent on the recall benchmark.
-- **Dictation UX (`speech.js`, `backend.cjs`)**:
-  - Live audio level meter (`AnalyserNode`) while recording and a microphone input picker in Settings.
-  - Chunking / warm `whisper-server` to lift the 2-minute cap and model cold-load delay.
+**Milestone implementation in place (items 1–10).** Completed answers now support reviewed, revision-checked saves and Markdown copy; selected evidence, Related proposals and the [synthetic answer scorecard](../parc-desktop/bench/answer-scorecard.txt) use the same read-only Agent. The shared recorder meters the selected input and decodes bounded chunks locally, with an optional warm worker and CLI fallback. The [desktop guide](../parc-desktop/README.md#local-dictation-optional) records the limits and measurements. **Release check remaining:** select a physical microphone and verify the next recording in both windows. The two optional provider tickets remain open and do not gate this milestone.
+
+| Order | Deliverable | Parc todo |
+| --- | --- | --- |
+| 1 | Agent: save a reviewed answer as a fragment with verified citations | `01M8KT9EP0TGWEAR1J006JVHH8` |
+| 2 | Agent: copy a completed answer as Markdown | `01M8KT9EQ9MJYTCG6ZE4B2WKRE` |
+| 3 | Agent: bound tool output in long conversations | `01M8KT9EQHKTD693YP1SVVQH8B` |
+| 4 | Agent: pin multiple fragments with @ in the composer | `01M8KT9EQSGJZY5484TMS7HA5S` |
+| 5 | Related: propose a cited connection between fragments | `01M8KT9ER16YE21R9P11CFZ9JR` |
+| 6 | Agent: score cited answers and abstention on the recall fixture | `01M8KT9ER814Z3KND0RJN17DCP` |
+| 7 | Dictation: show the live microphone level while recording | `01M8KT9ERHXRQGRB6WJEZ3AHE5` |
+| 8 | Dictation: choose a microphone in Settings | `01M8KT9ERRXY1GAKQSTQSWBAN7` |
+| 9 | Dictation: reuse a warm local Whisper recognizer | `01M8KT9ES0YWB812S833DMTBR2` |
+| 10 | Dictation: record beyond two minutes with bounded chunks | `01M8KT9ES70DW592Z7K4ZHQA4K` |
+| 11 | Agent (optional): support OpenAI-compatible endpoints and local model servers | `01M8KT9ESF119PGGKG1R4EZ4NF` |
+| 12 | Agent (optional): add a direct Anthropic provider | `01M8KT9ESQMX07DXPES48B26SF` |
+
+Read the acceptance checks with `parc show <id>`, or list the tickets with `parc list todo --tag step-4`. The [live dictation experiment](live-dictation.md) (`01M8KH5PY5TP82Q705NDFVY1TX`) is separate: a warm recognizer may serve both efforts, but removing the recording limit does not require live preview.
 
 ### 5. Production Desktop Polish & Packaging
 
-- **Desktop ergonomics**: persist window bounds and maximized state across restarts, zoom controls (`Ctrl+`/`-`/`0`), **Export / Print** (resolving `[[ULID]]`s to titles via `parc-core`), and an opt-in autosave toggle alongside explicit revisions.
+- **Desktop ergonomics**: the workspace restores its normal bounds and maximized state across restarts, fits the window to a connected display and leaves native Wayland placement to the compositor. Quick Capture is independent (`01M8PD2DRS4K8QSBK13RH38F0Q`).
+  - Workspace zoom is available from **Go to…** and from the focused editor with Ctrl/⌘ and +, −, or 0. PDF page zoom stays separate (`01M8PESC6V45Y786XVV47FJB1A`).
+  - **Next:** **Export / Print** for a saved fragment, resolving `[[ULID]]`s to titles via `parc-core` (`01M8Q3RXJFJFQ884QS03E8J7TH`), then an opt-in autosave toggle alongside explicit revisions.
 - **Maintainability**: split `renderer.js` into focused modules and add `tsc --noEmit --allowJs --checkJs` static checking.
 - **Packaging & OS integration**:
-  - Desktop installer shipping `parc-capture.desktop` (so the Wayland portal knows the app and global shortcuts work natively) and bundled release `parc` + `parc-server` binaries.
-  - Bundle `whisper-cli` in the packaged app (dictation step 4; waits on the installer).
+  - **Started with Linux** (`01M86Y2SNPVEJP908PJVCMZWQH`): the [Arch installer](../parc-desktop/README.md#install-on-arch-linux-x86-64) ships the Quick Capture desktop entry, a reverse-DNS portal identity, and private release `parc` + `parc-server` binaries.
+  - The Linux package includes a pinned CPU `whisper-cli` for local dictation (`01M8M9AJ5T64RSQJA99M56WPKB`); models stay opt-in. List the Phase 5 tickets with `parc list todo --tag step-5`.
 
 ### 6. Inbox: files you throw in
 

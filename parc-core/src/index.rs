@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS fragment_links (
     target_id   TEXT NOT NULL,
     from_body   INTEGER NOT NULL DEFAULT 0,
     resolved_id TEXT,
+    excerpt TEXT,
     PRIMARY KEY (source_id, target_id)
 );
 
@@ -906,33 +907,53 @@ fn relink(conn: &Connection, ids: Option<&[String]>) -> Result<(), ParcError> {
 
     let mut clear =
         conn.prepare_cached("DELETE FROM fragment_links WHERE source_id = ?1 AND from_body = 1")?;
-    let mut frontmatter = conn.prepare_cached(
-        "SELECT COALESCE(resolved_id, target_id) FROM fragment_links WHERE source_id = ?1",
+    let mut reset = conn.prepare_cached(
+        "UPDATE fragment_links SET excerpt = NULL WHERE source_id = ?1 AND excerpt IS NOT NULL",
+    )?;
+    let mut annotate = conn.prepare_cached(
+        "UPDATE fragment_links SET excerpt = ?3 WHERE source_id = ?1 AND resolved_id = ?2",
     )?;
     let mut insert = conn.prepare_cached(
-        "INSERT OR IGNORE INTO fragment_links (source_id, target_id, from_body, resolved_id)
-         VALUES (?1, ?2, 1, CASE WHEN ?2 <> ?1 THEN ?2 END)",
+        "INSERT OR IGNORE INTO fragment_links (source_id, target_id, from_body, resolved_id, excerpt)
+         VALUES (?1, ?2, 1, ?2, ?3)",
     )?;
     for (id, body) in sources {
         clear.execute([&id])?;
-        let wiki_links = link::parse_wiki_links(&body);
-        if wiki_links.is_empty() {
-            continue;
-        }
-        // Frontmatter links come first; a body link to the same target adds nothing.
-        let mut seen: HashSet<String> = frontmatter
-            .query_map([&id], |row| row.get::<_, String>(0))?
-            .map(|target| target.map(|t| t.to_uppercase()))
-            .collect::<Result<_, _>>()?;
-        for wiki_link in wiki_links {
+        reset.execute([&id])?;
+        let mut seen = HashSet::new();
+        for (wiki_link, offset) in link::wiki_link_offsets(&body) {
             if let Some(target) = resolver.unique(&wiki_link.target) {
-                if seen.insert(target.to_uppercase()) {
-                    insert.execute(rusqlite::params![id, target])?;
+                if target == id || !seen.insert(target.clone()) {
+                    continue;
+                }
+                let excerpt = referring_line(&body, offset);
+                let params = rusqlite::params![id, target, excerpt];
+                // A frontmatter prefix may already carry this edge: annotate it
+                // rather than counting the same reference twice.
+                if annotate.execute(params)? == 0 {
+                    insert.execute(params)?;
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Bound long lines around the link, without cutting a UTF-8 character.
+fn referring_line(body: &str, offset: usize) -> String {
+    let mut before = body[..offset].chars().rev().take_while(|&c| c != '\n');
+    let prefix: Vec<_> = before.by_ref().take(64).collect();
+    let mut line = String::new();
+    if before.next().is_some() {
+        line.push('…');
+    }
+    line.extend(prefix.into_iter().rev());
+    let mut after = body[offset..].chars().take_while(|&c| c != '\n');
+    line.extend(after.by_ref().take(128));
+    if after.next().is_some() {
+        line.push('…');
+    }
+    line.trim().to_owned()
 }
 
 /// Index a fragment the write path just saved to `fragments/`: merge inline
@@ -1046,6 +1067,48 @@ pub fn get_backlinks(conn: &Connection, target_id: &str) -> Result<Vec<BacklinkI
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(results)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct LinkNeighbor {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub fragment_type: String,
+    pub title: String,
+    pub excerpt: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct LinkContext {
+    pub outgoing: Vec<LinkNeighbor>,
+    pub backlinks: Vec<LinkNeighbor>,
+}
+
+/// Resolved neighbours in each direction, including the first referring body
+/// line when the edge is not solely a frontmatter link.
+pub fn link_context(conn: &Connection, id: &str) -> Result<LinkContext, ParcError> {
+    let neighbors = |source: &str, target: &str| -> Result<Vec<LinkNeighbor>, ParcError> {
+        let sql = format!(
+            "SELECT f.id, f.type, f.title, MAX(l.excerpt)
+             FROM fragment_links l JOIN fragments f ON f.id = l.{target}
+             WHERE l.{source} = ?1 AND l.resolved_id IS NOT NULL
+             GROUP BY f.id ORDER BY f.title COLLATE NOCASE, f.id"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([id], |r| {
+            Ok(LinkNeighbor {
+                id: r.get(0)?,
+                fragment_type: r.get(1)?,
+                title: r.get(2)?,
+                excerpt: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    Ok(LinkContext {
+        outgoing: neighbors("source_id", "resolved_id")?,
+        backlinks: neighbors("resolved_id", "source_id")?,
+    })
 }
 
 /// Every indexed link as `(source, target)` full IDs, once per pair, for
@@ -1653,6 +1716,54 @@ mod tests {
         std::fs::remove_file(fragment_path(&vault, &target.id)).unwrap();
         remove_from_index(&conn, &target.id).unwrap();
         assert!(all_links(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn link_context_keeps_directions_and_only_real_referring_lines() {
+        let (_tmp, vault) = test_vault();
+        let target = make_fragment("Anchor", "");
+        let mut source = make_fragment(
+            "Source",
+            "Ignore `[[Anchor]]`.\nOn café days: [[Anch|here]].\nLater [[Anchor]].",
+        );
+        source.links = vec![target.id[..12].into(), target.id.clone()];
+        for f in [&target, &source] {
+            fragment::create_fragment(&vault, f).unwrap();
+        }
+        let conn = open_index(&vault).unwrap();
+        let outgoing = link_context(&conn, &source.id).unwrap();
+        assert!(outgoing.backlinks.is_empty());
+        assert_eq!(outgoing.outgoing.len(), 1);
+        assert_eq!(outgoing.outgoing[0].id, target.id);
+        let incoming = link_context(&conn, &target.id).unwrap();
+        assert!(incoming.outgoing.is_empty());
+        assert_eq!(incoming.backlinks.len(), 1);
+        assert_eq!(
+            incoming.backlinks[0].excerpt.as_deref(),
+            Some("On café days: [[Anch|here]].")
+        );
+        // A newly ambiguous prefix no longer supplies context. The next real,
+        // unambiguous occurrence does; after editing it out only metadata remains.
+        let other = make_fragment("Anchorage", "");
+        fragment::create_fragment(&vault, &other).unwrap();
+        index_fragment_auto(&conn, &other, &vault).unwrap();
+        assert_eq!(
+            link_context(&conn, &target.id).unwrap().backlinks[0]
+                .excerpt
+                .as_deref(),
+            Some("Later [[Anchor]].")
+        );
+        source.body = "Only `[[Anchor]]` or [[Anch]].".into();
+        index_fragment_auto(&conn, &source, &vault).unwrap();
+        assert!(link_context(&conn, &target.id).unwrap().backlinks[0]
+            .excerpt
+            .is_none());
+        assert!(link_context(&conn, &other.id).unwrap().backlinks.is_empty());
+        remove_from_index(&conn, &source.id).unwrap();
+        assert!(link_context(&conn, &target.id)
+            .unwrap()
+            .backlinks
+            .is_empty());
     }
 
     #[test]

@@ -7,12 +7,14 @@ on:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - "**/*.rs"
+      - "parc-core/tests/fixtures/recall/**"
       - ".github/workflows/ci.yml"
   pull_request:
     paths:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - "**/*.rs"
+      - "parc-core/tests/fixtures/recall/**"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
@@ -40,6 +42,45 @@ jobs:
       # WASM plugins are behind a feature; their tests run here.
       - run: cargo test --workspace --all-features --locked
 
+      # Use the same pinned manifest as the desktop downloader, never a
+      # model named by a fixture. Do not enable the model in unrelated tests.
+      - name: Read the recall model manifest from a disposable vault
+        id: recall
+        shell: bash
+        run: |
+          vault="$RUNNER_TEMP/recall-ci/.parc"
+          target/debug/parc --vault "$vault" init --yes
+          echo '{"jsonrpc":"2.0","id":1,"method":"meaning.status","params":{}}' |
+            target/debug/parc-server --no-background --vault "$vault" |
+            jq -e '.result.model | select(.files | length > 0)' > "$RUNNER_TEMP/recall-model.json"
+          echo "key=$(sha256sum "$RUNNER_TEMP/recall-model.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/recall-models
+          key: recall-model-${{ steps.recall.outputs.key }}
+
+      - name: Verify the cached model or download it, then check recall
+        shell: bash
+        env:
+          PARC_MODELS_DIR: ${{ runner.temp }}/recall-models
+          PARC_RECALL_REQUIRE_MODEL: "1"
+        run: |
+          manifest="$RUNNER_TEMP/recall-model.json"
+          dir="$PARC_MODELS_DIR/$(jq -er '.id' "$manifest")"
+          mkdir -p "$dir"
+          cd "$dir"
+          jq -r '.files[] | [.name, .sha256, .url] | @tsv' "$manifest" |
+            while IFS=$'\t' read -r name sha url; do
+              if ! echo "$sha  $name" | sha256sum --check --status; then
+                curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "$name.part"
+                echo "$sha  $name.part" | sha256sum --check
+                mv -- "$name.part" "$name"
+              fi
+            done
+          cd "$GITHUB_WORKSPACE"
+          cargo test --locked -p parc-core --test recall_bench --test tokenizer
+
   macos-check:
     runs-on: macos-latest
     steps:
@@ -48,3 +89,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Tests and every feature too: rlimits, sockets and signals differ per platform.
       - run: cargo check --workspace --all-targets --all-features --locked
+      # A compile check cannot catch Darwin rejecting a limit when the PDF worker starts.
+      - run: cargo test --locked -p parc-server --test integration inbox_pdf_is_readable_with_default_extractor_limits -- --exact

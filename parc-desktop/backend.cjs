@@ -7,9 +7,9 @@ const { LANGUAGES } = require('./languages.cjs');
 const { englishOnly } = require('./models.cjs');
 
 // No shell; note contents travel over stdin, never through process arguments.
-function run(file, args, input = '', timeout = 15000) {
+function run(file, args, input = '', timeout = 15000, signal) {
   return new Promise((resolve, reject) => {
-    const child = execFile(file, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+    const child = execFile(file, args, { timeout, signal, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       if (err?.code === 'ENOENT') reject(new Error(`Cannot find ${path.basename(file)}. See desktop setup instructions.`));
       else if (err) reject(new Error(`${path.basename(file)} failed${err.killed ? ' (timeout)' : ''}. ${String(err.message).split('\n').slice(-3).join(' ').trim()}`));
       else resolve(stdout);
@@ -19,8 +19,18 @@ function run(file, args, input = '', timeout = 15000) {
   });
 }
 
-// Prefer the newest local cargo build (release wins ties), falling back to PATH.
+// A Linux install must use its matching private binaries, never a different version on PATH.
+// In development, prefer the newest local cargo build (release wins ties), then PATH.
+function packagedBinDir() {
+  if (process.platform === 'linux' && process.versions.electron && require('electron').app?.isPackaged) {
+    return path.join(process.resourcesPath, 'bin');
+  }
+  return null;
+}
+
 function binary(name) {
+  const dir = packagedBinDir();
+  if (dir) return path.join(dir, name);
   const candidates = ['release', 'debug']
     .map(dir => path.join(__dirname, '..', 'target', dir, name))
     .map(file => { try { return { file, mtime: statSync(file).mtimeMs }; } catch { return null; } })
@@ -277,13 +287,15 @@ function archive(vault, options) {
       if (!existsSync(vault)) await run(binary('parc'), ['--vault', vault, 'init', '--yes']);
     },
     // Resolves to the saved fragment, or { conflict: true } when the file changed since `expected` (a revision).
-    async save({ id, title, body, expected, type, fields, tags }) {
+    async save({ id, title, body, expected, type, fields, tags, links, expectedSources, reviewedId }) {
       if (typeof title !== 'string' || typeof body !== 'string' || (!title.trim() && !body.trim())) throw new Error('Enter a title or body first.');
       if (title.length + body.length > 1000000) throw new Error('Fragment is too large (one million characters maximum).');
       if (id != null) return request('fragment.update', { id: validId(id), title, body, ...expectation(expected) });
       return request('fragment.create', {
         type: validType(type ?? 'note'), title: title.trim() || body.trim().split('\n')[0].slice(0, 120), body,
-        tags: validTags(tags ?? []), fields: validFields(fields ?? {})
+        tags: validTags(tags ?? []), fields: validFields(fields ?? {}),
+        ...(expectedSources && { expected_sources: expectedSources }), ...(links && { links: links.map(validId) }),
+        ...(reviewedId && { reviewed_id: validId(reviewedId) })
       });
     },
     // Metadata only: { fields?, tags? }. Same conflict contract as save.
@@ -341,6 +353,7 @@ function archive(vault, options) {
     // A new type (create) or a changed one; renames move fragments off renamed and removed values.
     saveSchema: async ({ schema, create = false, renames = [] } = {}) => request('schema.save', { schema: validSchema(schema), create: !!create, renames: validRenames(renames) }),
     deleteSchema: async type => request('schema.delete', { type: validType(type) }),
+    linkContext: id => request('fragment.link_context', { id: validId(id) }),
     links: () => request('vault.links', {}),
     list: () => request('fragment.search', { query: 'is:all' }),
     // The rows of just these fragments, as list() has them, so a write refreshes the list without listing it all.
@@ -376,7 +389,7 @@ function archive(vault, options) {
       if (typeof archived !== 'boolean') throw new Error('Invalid archive flag');
       return request('fragment.archive', { id: validId(id), archived, ...expectation(expected) });
     },
-    remove: async id => request('fragment.delete', { id: validId(id) }),     // to the vault's trash
+    remove: async (id, expected) => request('fragment.delete', { id: validId(id), ...expectation(expected) }),     // to the vault's trash
     trashList: () => request('trash.list', {}),
     trashPurge: async id => request('trash.purge', id != null ? { id: validId(id) } : {}),
     untrash: async id => request('trash.restore', { id: validId(id) }),
@@ -401,19 +414,32 @@ function speechLanguage(settings = {}) {
   return preferred[0] || 'auto';
 }
 
-// Settings chosen in the app win over the environment variables, which still work for terminal launches.
-async function speechConfig(env = process.env, settings = {}) {
+function defaultWhisper(env = process.env, binDir = packagedBinDir()) {
+  if (env.PARC_WHISPER_BIN) return { source: 'environment', command: env.PARC_WHISPER_BIN };
+  if (binDir) return { source: 'package', command: path.join(binDir, 'whisper-cli') };
+  return { source: 'path', command: 'whisper-cli' };
+}
+
+async function speechConfig(env = process.env, settings = {}, binDir = packagedBinDir()) {
   const model = settings.whisperModel || env.PARC_WHISPER_MODEL;
   if (!model || !path.isAbsolute(model) || !(await fs.stat(model).catch(() => null))?.isFile()) {
     throw new Error('Choose or download a speech model to enable dictation.');
   }
-  const command = settings.whisperBin || env.PARC_WHISPER_BIN || 'whisper-cli';
-  const options = path.isAbsolute(command) ? [command] : (env.PATH || '').split(path.delimiter).map(dir => path.join(dir, command));
-  let found = false;
+  const selected = settings.whisperBin ? { source: 'settings', command: settings.whisperBin } : defaultWhisper(env, binDir);
+  const options = path.isAbsolute(selected.command) ? [selected.command]
+    : (env.PATH || '').split(path.delimiter).filter(Boolean).map(dir => path.resolve(dir, selected.command));
+  let found;
   for (const option of options) {
-    try { await fs.access(option, constants.X_OK); found = true; break; } catch { /* next directory */ }
+    try {
+      await fs.access(option, constants.X_OK);
+      if ((await fs.stat(option)).isFile()) { found = option; break; }
+    } catch { /* next directory */ }
   }
-  if (!found) throw new Error(`Can’t find ${path.basename(command)}: install whisper.cpp, or choose where whisper-cli is.`);
+  if (!found) throw new Error(selected.source === 'package'
+    ? 'Bundled whisper-cli is missing or not executable. Reinstall parc Capture or choose a program in Settings.'
+    : `Can’t find ${path.basename(selected.command)}: install whisper.cpp, or choose where whisper-cli is.`);
+  // Only the ordinary PATH default may use the optional development warm worker.
+  const command = selected.source === 'path' ? selected.command : found;
   const language = speechLanguage(settings);
   // An English-only model ignores the language option and writes English.
   const others = (settings.speechLanguages || []).filter(code => code !== 'en');
@@ -438,17 +464,17 @@ function checkWav(audio) {
   return audio;
 }
 
-async function transcribe(audio, config, execute = run) {
+async function transcribe(audio, config, execute = run, signal) {
   checkWav(audio);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'parc-speech-'));
   const wav = path.join(dir, 'clip.wav'), output = path.join(dir, 'words');
   try {
     await fs.writeFile(wav, audio, { mode: 0o600 });
-    await execute(config.command, ['-m', config.model, '-l', config.language || 'auto', '-f', wav, '-otxt', '-of', output], '', 180000);
+    await execute(config.command, ['-m', config.model, '-l', config.language || 'auto', '-f', wav, '-otxt', '-of', output], '', 180000, signal);
     const text = (await fs.readFile(output + '.txt', 'utf8')).trim();
-    if (!text) throw new Error('No speech detected. Try recording again.');
+    // A silent chunk need not discard earlier speech; the recorder checks the final transcript.
     return text;
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
-module.exports = { archive, binary, rpcClient, whileBusy, speechConfig, speechLanguage, checkWav, transcribe };
+module.exports = { archive, binary, rpcClient, whileBusy, defaultWhisper, speechConfig, speechLanguage, checkWav, transcribe };

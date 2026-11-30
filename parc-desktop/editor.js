@@ -1,11 +1,17 @@
 import { EditorState, Compartment, StateEffect, Annotation, Transaction } from '@codemirror/state';
 import { EditorView, Decoration, ViewPlugin, WidgetType, keymap, placeholder } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
-import { autocompletion, acceptCompletion } from '@codemirror/autocomplete';
+import { search, openSearchPanel, closeSearchPanel } from '@codemirror/search';
+import { documentFindPanel } from './document-find.js';
+import { linkCompletion } from './editor-links.js';
+import { externalRange, externalEvents } from './editor-external.mjs';
+import { formattingKeys } from './editor-format.mjs';
+import { outline, toggleOutline } from './editor-outline.mjs';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { icon, typeIcon } from './icons.js';
+export { rank, fold } from './rank.mjs';
 import { textChange } from './text-change.mjs';
 
 // The nonce CodeMirror's <style> carries, as the page's CSP names it: main serves each load with a fresh one.
@@ -141,89 +147,6 @@ const DOC_QUOTE = /^\s*>\s*(?:([^\s/\\]+?\.[A-Za-z0-9]{1,8})\s+)?(?:(p\.\s*\d+)|
 const ATTACH = /!\[\[attach:([^\]\n|]+?)(?:\|([^\]\n]*))?\]\]/g;
 const TAG = /(^|[\s(])(#[\p{L}\p{N}][\p{L}\p{N}_/-]*)/gu;
 
-// ── [[ link completion ──
-// Ranked in memory over the fragments the window already holds, so every keystroke answers at once.
-export const fold = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-function wordStart(text, token) {
-  for (let i = text.indexOf(token); i >= 0; i = text.indexOf(token, i + 1)) if (i === 0 || !/[\p{L}\p{N}]/u.test(text[i - 1])) return i;
-  return -1;
-}
-function subsequence(text, token) { // ranges of a fuzzy, in-order match, or null
-  const out = []; let at = 0;
-  for (const ch of token) {
-    const i = text.indexOf(ch, at); if (i < 0) return null;
-    if (out.length && out[out.length - 1] === i) out[out.length - 1] = i + 1; else out.push(i, i + 1);
-    at = i + 1;
-  }
-  // Only tight matches count ("brd" in "board", not "dep" across "dictate captures").
-  return out.length <= 6 && out[out.length - 1] - out[0] <= token.length * 2 + 2 ? out : null;
-}
-export function rank(pool, query) {
-  const tokens = fold(query).split(/\s+/).filter(Boolean);
-  if (!tokens.length) return pool.slice(0, 30).map(r => ({ r, match: [] }));
-  const hits = [];
-  pool.forEach((r, order) => {
-    const raw = r.title || '', title = fold(raw), mark = title.length === raw.length;
-    let score = 0, match = [];
-    for (const t of tokens) {
-      const w = wordStart(title, t), i = title.indexOf(t);
-      if (w === 0) { score += 120; match.push(0, t.length); }
-      else if (w > 0) { score += 80; match.push(w, w + t.length); }
-      else if (/^[0-9a-z]{2,}$/.test(t) && r.id.toLowerCase().startsWith(t)) score += 90;
-      else if (i >= 0) { score += 40; match.push(i, i + t.length); }
-      else if ((r.tags || []).some(g => fold(g).startsWith(t.replace(/^#/, '')))) score += 30;
-      else if (fold(r.type || '').startsWith(t)) score += 20;
-      else { const f = t.length > 2 && subsequence(title, t); if (!f) return; score += 10; match.push(...f); }
-    }
-    hits.push({ r, order, score, match: mark ? merge(match) : [] });
-  });
-  return hits.sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 30);
-}
-function merge(ranges) {
-  const pairs = []; for (let i = 0; i < ranges.length; i += 2) pairs.push([ranges[i], ranges[i + 1]]);
-  pairs.sort((a, b) => a[0] - b[0]);
-  const out = [];
-  for (const [a, b] of pairs) { if (out.length && a <= out[out.length - 1]) out[out.length - 1] = Math.max(out[out.length - 1], b); else out.push(a, b); }
-  return out;
-}
-function linkCompletion(links) {
-  const source = context => {
-    const m = context.matchBefore(/\[\[[^[\]\n|]*$/);
-    if (!m) return null;
-    for (let n = syntaxTree(context.state).resolveInner(m.from, 1); n; n = n.parent) if (CODE.has(n.name)) return null;
-    const query = m.text.slice(2), hits = rank(links.pool(), query);
-    if (!hits.length) return null;
-    return {
-      from: m.from + 2, filter: false,
-      getMatch: c => c.match,
-      options: hits.map(({ r, match }) => ({
-        label: r.title || 'Untitled', fragment: r, match,
-        section: query.trim() ? undefined : 'Recent',
-        apply(view, _c, _from, to) {
-          const end = view.state.sliceDoc(to, to + 2) === ']]' ? to + 2 : to, insert = `[[${links.shortId(r)}]]`;
-          view.dispatch({ changes: { from: m.from, to: end, insert }, selection: { anchor: m.from + insert.length }, userEvent: 'input.complete' });
-        }
-      }))
-    };
-  };
-  return [
-    autocompletion({
-      override: [source], activateOnTypingDelay: 0, icons: false, maxRenderedOptions: 30,
-      tooltipClass: () => 'cm-linkmenu', optionClass: () => 'cm-linkoption',
-      addToOptions: [
-        { position: 10, render: c => { const g = typeIcon(c.fragment.type, 'icon cm-linkglyph'); return g; } },
-        { position: 90, render: c => {
-          const meta = document.createElement('span'), d = links.describe(c.fragment);
-          meta.className = 'cm-linkmeta';
-          for (const part of d) { const s = document.createElement('span'); s.textContent = part; meta.append(s); }
-          return meta;
-        } }
-      ]
-    }),
-    keymap.of([{ key: 'Tab', run: acceptCompletion }])
-  ];
-}
-
 function liveMarks(view, links) {
   const ranges = [], { doc, selection } = view.state, tree = syntaxTree(view.state);
   const activeLines = new Set();
@@ -232,6 +155,12 @@ function liveMarks(view, links) {
   for (const { from, to } of view.visibleRanges) {
     tree.iterate({ from, to, enter(node) {
       const line = doc.lineAt(node.from), parent = node.node.parent?.name;
+      if (links.external && (node.name === 'URL' || node.name === 'Link')) {
+        const link = externalRange(node.node, doc);
+        if (link) ranges.push(Decoration.mark({ tagName: 'a', class: 'md-external', attributes: {
+          role: 'link', tabindex: '0', 'data-parc-url': link.url, title: link.url, ...(active(line.number) ? { 'data-editing': '' } : {})
+        } }).range(link.from, link.to));
+      }
       if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
         const first = doc.lineAt(node.from).number, last = doc.lineAt(node.to).number;
         for (let n = Math.max(first, doc.lineAt(from).number); n <= Math.min(last, doc.lineAt(to).number); n++) {
@@ -240,6 +169,9 @@ function liveMarks(view, links) {
         }
       }
       if (/^ATXHeading[1-6]$/.test(node.name)) ranges.push(Decoration.line({ class: `md-heading md-h${node.name.at(-1)}` }).range(line.from));
+      if (node.name === 'TableHeader' || node.name === 'TableRow' || (node.name === 'TableDelimiter' && parent === 'Table'))
+        ranges.push(Decoration.line({ class: 'md-table-line md-' + node.name.toLowerCase() }).range(line.from));
+      if (node.name === 'TableDelimiter') ranges.push(Decoration.mark({ class: 'md-table-rule' }).range(node.from, node.to));
       if (node.name === 'QuoteMark') ranges.push(Decoration.line({ class: 'md-quote' }).range(line.from));
       if (node.name === 'HorizontalRule') ranges.push(Decoration.mark({ class: 'md-hr' }).range(node.from, node.to));
       if (node.name === 'Task' && /^\[[xX]\]/.test(doc.sliceString(node.from, node.from + 3))) ranges.push(Decoration.mark({ class: 'md-done' }).range(node.from + 3, node.to));
@@ -394,13 +326,18 @@ const syncing = Annotation.define();
 export function markdownEditor(parent, onChange, links = NO_LINKS) {
   const lock = new Compartment();
   const live = liveView(() => links);
-  const extensions = [EditorView.cspNonce.of(STYLE_NONCE), history(), markdown({ base: markdownLanguage }), live, syntaxHighlighting(style), EditorView.lineWrapping, linkCompletion(links),
-    keymap.of([...defaultKeymap, ...historyKeymap]), placeholder('Write in Markdown, or dictate a thought…'),
+  const extensions = [EditorView.cspNonce.of(STYLE_NONCE), history(), markdown({ base: markdownLanguage }), live, syntaxHighlighting(style), EditorView.lineWrapping, linkCompletion(links, CODE),
+    ...(links.external ? [EditorView.domEventHandlers(externalEvents(links))] : []),
+    search({ top: true, literal: true, createPanel: documentFindPanel }),
+    outline, keymap.of([...formattingKeys, { key: 'Mod-Shift-o', run: toggleOutline },
+      { key: 'Escape', run: closeSearchPanel }, ...defaultKeymap, ...historyKeymap]), placeholder('Write in Markdown, or dictate a thought…'),
     EditorView.contentAttributes.of({ 'aria-label': 'Fragment body, Markdown', spellcheck: 'true' }), lock.of(EditorView.editable.of(true)),
     EditorView.updateListener.of(u => { if (u.docChanged && !u.transactions.some(t => t.annotation(syncing))) onChange(); })];
   const view = new EditorView({ state: EditorState.create({ extensions }), parent });
   return {
     text: () => view.state.doc.toString(), focus: () => view.focus(),
+    find: () => openSearchPanel(view),
+    toggleOutline: () => toggleOutline(view),
     load(doc) { view.setState(EditorState.create({ doc, extensions })); }, // reset undo history across fragments
     // The same fragment, as just saved: keep the caret, selection, scroll and Undo, changing only what differs.
     sync(doc) {
@@ -408,8 +345,9 @@ export function markdownEditor(parent, onChange, links = NO_LINKS) {
       if (changes) view.dispatch({ changes, annotations: [syncing.of(true), Transaction.addToHistory.of(false)] });
     },
     // Insert at the caret (replacing a selection), spaced from the words around it, and put the caret after it.
-    insert(text) {
-      const { from, to } = view.state.selection.main, doc = view.state.doc;
+    range: () => view.state.selection.main,
+    insert(text, { from, to } = view.state.selection.main) {
+      const doc = view.state.doc;
       const before = from > 0 && !/\s/.test(doc.sliceString(from - 1, from)) ? ' ' : '';
       const after = to < doc.length && !/[\s.,;:!?)]/.test(doc.sliceString(to, to + 1)) ? ' ' : '';
       const insert = before + text + after;
@@ -440,7 +378,7 @@ export function markdownEditor(parent, onChange, links = NO_LINKS) {
       view.focus();
       return true;
     },
-    lock(value) { view.dispatch({ effects: lock.reconfigure(EditorView.editable.of(!value)) }); },
+    lock(value) { view.dispatch({ effects: lock.reconfigure([EditorView.editable.of(!value), EditorState.readOnly.of(value)]) }); },
     destroy() { view.destroy(); },
     refresh() { view.dispatch({ effects: refresh.of(null) }); },
     // Select a grep match ({ line, column, pattern }, as fragment.grep reports it) and bring it into view.

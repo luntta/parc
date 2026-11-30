@@ -2,6 +2,12 @@
 
 A local-first Electron workspace for Linux and macOS. Choose a vault from the switcher at the top of the sidebar, select a fragment, and edit its Markdown in place. The active line exposes its syntax; other lines style headings, emphasis, links, lists and task markers without changing the source. Task boxes toggle with a click, `#tags` are marked, and `[[id]]` links show the title of the fragment they point at (click to open it; a prefix that matches more than one fragment stays unresolved). Typing `[[` opens a link picker over the vault's fragments, recent first; keep typing to filter by title, tag, type or ID, and press Enter or Tab to insert the shortest unique `[[id]]`. **Save** (Ctrl+S or Ctrl+Enter; Cmd on macOS) commits a revision. New captures can be typed or dictated; if you omit a title the first body line supplies one. The window's title names the open fragment, with a dot while it has unsaved changes.
 
+Type `#` in the editor for tags from the fragment’s vault. With a vault selected, choosing **Create “title”…** from the `[[` picker asks before creating a fragment there. Only the target is saved; the source link remains a draft edit. Click a rendered web or email link to open it, or Ctrl+click (⌘+click on macOS) while editing that line.
+
+**Writing shortcuts** (Cmd on macOS): Ctrl+B toggles bold, Ctrl+I italic, and <kbd>Ctrl+`</kbd> inline code. Ctrl+L turns a line into a task or checks/unchecks an existing one. Tab and Shift+Tab indent or outdent a list item with its children; elsewhere Tab keeps its usual behavior. Markdown tables retain their editable pipes and source.
+
+**Heading outline** (Ctrl+Shift+O in the editor, also in Go to… and Fragment actions) lists headings in document order, including underlined headings but not examples inside code blocks. Use ↑/↓ and Enter to jump; Escape returns to the editor without moving the caret.
+
 ### Types and fields
 
 A new capture starts as the vault's default type (a note unless Vault settings say otherwise); its badge (**New note ▾**) picks any type the vault has switched on. The row under the badge holds the type's fields: enum fields such as status, priority, likelihood or impact open a menu of the schema's values, date fields such as due open a calendar, and tags are added with the tag button and removed with their ×. On a saved fragment each field change is saved at once, as it is in `parc tui`; the text keeps its own Save. On a new capture they wait for its first save. When the schema declares a `toggle:` (todos flip open/done, decisions proposed/accepted, risks identified/resolved), the status mark toggles it, and so does **T** outside the editor.
@@ -30,9 +36,22 @@ A failed startup leaves the last saved workspace alone. If a layout is missing a
 
 Slow document lookups use a separate, on-demand server without background indexers. If a write receives no confirmation, check the fragment or vault before retrying: it may already have been saved. The app does not replay that write automatically.
 
-## Start
+## Install on Arch Linux (x86-64)
 
-From the repository root, with Rust and Node 22.12+:
+From a checkout with `base-devel` installed:
+
+```sh
+cd pkg/linux/arch
+makepkg -si
+```
+
+This builds from the Cargo and npm lockfiles and installs a pacman-managed **parc Capture** launcher. Choose **Quick Capture** from its launcher actions, or run `parc-capture --capture` directly. The package includes Electron and private release copies of `parc` and `parc-server`; it does not replace your command-line installation or edit compositor bindings. Quit any running development copy before launching the installed app: both use the same profile, vault registry and drafts. To remove the package, run `sudo pacman -R parc-capture`; vaults and settings are not package files. The installer includes a private CPU build of [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6); it uses AVX2 on x86-64-v3 CPUs and a baseline build on older CPUs. No model is installed. Choose or download one in **Settings → Dictation**.
+
+To test the package with real speech, set `PARC_TEST_WHISPER_MODEL` to the absolute path of an existing English-capable GGML model when running `makepkg`. The build transcribes the pinned upstream JFK sample with an empty PATH; neither the sample nor the model is shipped.
+
+## Start from source
+
+From the repository root, with Rust and Node 22.13+:
 
 ```sh
 cargo build -p parc-cli -p parc-server
@@ -41,9 +60,11 @@ npm ci
 npm start
 ```
 
-The default vault is `prototype/.parc` under Electron’s user data directory. Hover over a vault in the switcher to see its path; each vault's mark has its own colour. If parc's global vault (`~/.parc`) exists, the switcher offers it by name. **Open vault folder…** accepts an existing `.parc` or its parent; only open trusted vaults, because writes run vault hooks. Opened vaults are remembered locally, not discovered by scanning your machine. **All opened vaults** combines fragment lists without merging the vaults. New captures in that view require an explicit destination; existing fragments always save back to their original vault. Writes use the standard `fragment.create` / `fragment.update` RPCs and preserve type-specific metadata; every write names the revision it was based on (`expected_revision`), so a newer save from elsewhere is never silently overwritten. The app prefers `../target/debug/{parc,parc-server}`, falling back to PATH.
+The default vault is `prototype/.parc` under Electron’s user data directory. Hover over a vault in the switcher to see its path; each vault's mark has its own colour. If parc's global vault (`~/.parc`) exists, the switcher offers it by name. **Open vault folder…** accepts an existing `.parc` or its parent; only open trusted vaults, because writes run vault hooks. Opened vaults are remembered locally, not discovered by scanning your machine. **All opened vaults** combines fragment lists without merging the vaults. New captures in that view require an explicit destination; existing fragments always save back to their original vault. Writes use the standard `fragment.create` / `fragment.update` RPCs and preserve type-specific metadata; every write names the revision it was based on (`expected_revision`), so a newer save from elsewhere is never silently overwritten. A development launch uses the newest local Cargo build (release wins ties), then PATH. The installed Linux app uses only its bundled pair.
 
 ### Moving around
+
+The workspace remembers its window size and whether it was maximized. If its monitor is disconnected, it reopens on an available screen. On native Wayland, the compositor chooses where to put it. Quick Capture keeps its own small window.
 
 The app opens on **Pulse**, the first item in the sidebar: where the vault stands today. Switching vaults keeps your tabs: a fragment stays in its own vault, and views redraw for the new scope. If the current tab is a fragment from a vault the new scope leaves out, the new vault's Pulse takes its place.
 
@@ -56,9 +77,11 @@ The compose button beside the vault switcher starts a new capture. Below it, the
 | Key | Does |
 |-----|------|
 | Ctrl+K | Go to a fragment or command |
+| Ctrl with + (or =), −, or 0 | Zoom the workspace in, out, or back to 100%. Use ⌘ on macOS, or search for **zoom** in **Go to…**. The PDF toolbar zooms only the page. |
 | Ctrl+Shift+F | Search inside fragments (Go to… with `/`) |
 | Ctrl+N or + | New capture |
 | Ctrl+F or / | Search |
+| Ctrl+H (⌘⌥F on macOS) | Find and replace in the active fragment body |
 | Ctrl+S or Ctrl+Enter | Save |
 | Ctrl+\\ | Hide or show the sidebar |
 | Ctrl+W | Close the tab |
@@ -74,8 +97,9 @@ The compose button beside the vault switcher starts a new capture. Below it, the
 
 Single keys work outside text fields; the Ctrl ones work anywhere (Cmd on macOS, except Ctrl+Tab and Ctrl+PgDn/PgUp).
 
-- **Search** — parc’s search language against the selected scope. Results update as you type; Tab completes filter names and their values (types, statuses, priorities, tags, date words) from the vault's schemas, and the chips add common filters.
-- **Graph** — every fragment in scope and the links between them, laid out once and drawn to pan (drag) and zoom (scroll). Hover or focus a fragment to pick out its neighbours; select one to open it. Fragments without links are left out until **Show unlinked**. Each saved fragment also has a **Graph** section under its text with its own linked fragments.
+- **Search** — parc’s search language against the selected scope. Results update as you type; Tab completes filter names and their values (types, statuses, priorities, tags, date words) from the vault's schemas, and the chips add common filters. **Pin search…** saves the query and its current vault (or explicitly all opened vaults) on this computer. Reopen it from **Pinned searches**, or use its **⋯** to rename or remove it. Removing a vault disables its pins until you reopen that vault.
+- **Bulk actions** — choose **Select** in the sidebar, pick fragments, then **Review…**. Add a tag without replacing existing tags, choose a status supported by each fragment’s schema, archive, or move to Trash. The review lists vaults, changes and skipped items. Unsaved drafts are skipped; revisions that change after review are refused. Successful items leave the selection. Close the review and review the remaining items again to retry.
+- **Graph** — every fragment in scope and the links between them, laid out once and drawn to pan (drag) and zoom (scroll). Hover or focus a fragment to pick out its neighbours; select one to open it. Fragments without links are left out until **Show unlinked**. Under a saved fragment, **Links** separates outgoing links from backlinks. Each backlink shows the referring line, or “Linked in metadata” if there is no body reference. Select one to open the source without losing your draft; expand **Local graph** for a diagram.
 - **Agent** — ask about your notes with your ChatGPT plan. The agent searches and reads fragments, can't change them, and cites the ones it used. See [Agent](#agent-optional).
 - **Pulse** — open work, counts by type, and fragments by the week they were last edited. It redraws when the vault changes. Open todos, open risks and each type's count open that type's view; the other counts open the search that lists what they count.
 
@@ -107,7 +131,11 @@ Archived fragments stay out of these views, as they do in default searches.
 
 ## Quick capture
 
-A small window over whatever you're doing: pick a vault and type, write, Ctrl+S, and it closes. Esc asks before dropping text; text in progress is kept if the window closes some other way. Open it from the sidebar, from Go to…, with a global shortcut set in **Settings** (for example `CommandOrControl+Shift+Space`), or by launching the app with `--capture`:
+Related notes from the selected vault appear as you write or finish dictating. Select a title to read it in place; **Link** inserts its reference into your draft. You don't have to wait for a match to save.
+
+Type `#` for tags or `[[` for fragments from that vault. Use the arrow keys to choose, Tab or Enter to insert, and Escape to dismiss suggestions. For tags outside the body use the **Tags** field (space-separated). **Due** and **Priority** appear only when the type declares them. These choices survive reopening the draft; switching types or vaults keeps only compatible field values.
+
+A small window over whatever you're doing: pick a vault and fragment type, write, then Ctrl+S to save and close. **Dictate** uses the local model and language from Settings. **Stop & transcribe** inserts the transcript at the text selection for review; Escape during recording discards only the recording. If the mic or model is unavailable you can still type. Outside recording, Esc asks before dropping text; text in progress is kept if the window closes some other way. Open it from the sidebar, from Go to…, with a global shortcut set in **Settings** (for example `CommandOrControl+Shift+Space`), or by launching the app with `--capture`:
 
 ```sh
 ./node_modules/.bin/electron . --capture
@@ -115,11 +143,13 @@ A small window over whatever you're doing: pick a vault and type, write, Ctrl+S,
 
 A second launch hands `--capture` to the running app; with none running it opens only the capture window. Either way it is quick enough that the app doesn't need to keep running in the background: on Hyprland the window appeared about 140 ms after the command with the app running, about 230 ms from a cold start, and about 300 ms with the app's files dropped from the disk cache, as after login. The text box has focus by the time the window shows.
 
-On Wayland, bind that command in the desktop's own shortcut settings: **Settings → Quick capture** shows it with a **Copy** button. The app's own shortcut goes through the desktop portal, which may refuse it without saying so (Hyprland's refuses apps it can't match to an installed `.desktop` file, as with `npm start`), so Settings only says the desktop was asked. On X11, macOS and Windows, Electron registers the app's own shortcut directly and says when it can't.
+On Wayland, saving a shortcut asks the desktop portal to bind it; this Electron version cannot confirm the result. The portal shortcut works only while parc is running. To open Quick Capture even after quitting parc, bind the launch command in the desktop’s own settings (**Settings → Quick capture → Copy**). On X11, macOS and Windows, Electron registers the shortcut directly.
 
 ### Hyprland
 
-Hyprland 0.56 reads Lua. Add this to your config (on Omarchy, `~/.config/hypr/bindings.lua`), with the command from Settings:
+**Portal (installed app):** with `xdg-desktop-portal-hyprland` and the normal GTK fallback portal running, set a shortcut in parc, save, and run `hyprctl globalshortcuts`. Copy the full ID from the row for parc Capture, e.g. `fi.luntta.parc.Capture:<profile-specific prefix>-Alt+Shift+K`. The prefix is not portable between profiles, and changing the accelerator changes the ID. Bind it with `hl.bind("SUPER + N", hl.dsp.global("<full ID from hyprctl>"))`, then press the key with parc running. This path opens the capture window without launching a second process. If the ID is absent, use the launch command instead.
+
+**Command (including cold start):** Hyprland 0.56 reads Lua. Add this to your config (on Omarchy, `~/.config/hypr/bindings.lua`), with the command from Settings:
 
 ```lua
 -- Quick capture on Super+N: focus the capture window if it's open, otherwise open one.
@@ -127,7 +157,7 @@ Hyprland 0.56 reads Lua. Add this to your config (on Omarchy, `~/.config/hypr/bi
 local parc_capture = "<the command from Settings → Quick capture>"
 hl.bind("SUPER + N", function()
   for _, window in ipairs(hl.get_windows()) do
-    if window.class == "parc-capture" and window.title == "Quick capture — parc" then
+    if window.class == "fi.luntta.parc.Capture" and window.title == "Quick capture — parc" then
       return hl.dispatch(hl.dsp.focus({ window = "address:" .. window.address }))
     end
   end
@@ -136,12 +166,12 @@ end, { description = "parc quick capture" })
 
 -- Float it over whatever you're doing, centred, on every workspace. Without this it tiles.
 hl.window_rule({
-  match = { class = "^parc-capture$", title = "^Quick capture — parc$" },
+  match = { class = [[^fi\.luntta\.parc\.Capture$]], title = "^Quick capture — parc$" },
   float = true, center = true, size = { 620, 440 }, pin = true,
 })
 ```
 
-Both match the capture window by its title, `Quick capture — parc`; the main window shares the `parc-capture` class. Check the config with `hyprctl configerrors`.
+Both match the capture window by its title, `Quick capture — parc`; the main window shares the installed class `fi.luntta.parc.Capture`. For `npm start`, use the development class `parc-capture` instead. Check the config with `hyprctl configerrors`.
 
 ## Agent (optional)
 
@@ -151,7 +181,19 @@ The **Agent** view (**A**) answers questions about your notes with your ChatGPT 
 - **Asking.** The agent searches and reads the fragments in view (the vault, or every opened vault) with the read-only tools of `parc mcp --read-only`, served by one `parc-server` per vault. It can't create, change or delete anything. Each search and read is listed above the answer; select one to see what it returned. Citations read as the fragment's title: click one to open it (Ctrl+click: beside). The fragment you used last can go with the question: its chip in the composer (**With …**) shares its saved version, and a click leaves it out (**Add …** puts it back). Enter asks and Shift+Enter starts a new line; ↑ in an empty box brings back the last question. **Stop** ends an answer and takes the question back. The model menu lists the models your plan offers.
 - **Chats.** Each Agent tab holds one chat, saved once a question gets an answer and named for its first question. **New chat** (also in Go to…) opens another tab, or shows the group's empty one; an empty chat lists your recent chats under **Recent chats**. Picking one shows its tab if it is open, or brings it back in place, as it was, to go on from (Ctrl+click: beside, so two chats sit side by side). Go to… lists recent chats too, and tabs with chats come back when parc starts. A chat keeps searching the vaults it started in, whatever is in view; if one of them is no longer open in parc, it says so and waits. Delete a chat from the list (the trash button) or its tab's menu; **Undo** brings it back until parc quits. Chats are kept on this computer only, in `chats/` in Electron's user data directory, not in the vault.
 - **GitHub Copilot.** **Continue with GitHub Copilot** shows a code and opens GitHub's code page in your browser; type the code there and approve parc. That is GitHub's device sign-in with parc's own GitHub app (it asks only to read your profile); the token is sealed with your keyring like the ChatGPT sign-in (`github.bin`). **Sign out** forgets it; to revoke it, use GitHub's **Settings → Applications**. The answers come from Copilot's own agent, run by the Copilot SDK in a child process with its data under `copilot/` in Electron's user data directory. parc starts it with nothing of its own (no shell, files, instructions or memory) and gives it only the same read-only vault tools, so here too the agent can only search and read. Copilot's models are those your plan offers (Claude, GPT and others); premium requests count as they do in Copilot's other apps.
-- **What leaves the computer**, and only when you ask: your question, the shared fragment, and what the agent's searches and reads return. They go to OpenAI's API or to GitHub Copilot and count against that plan's usage. Nothing is stored on OpenAI's side (`store: false`): parc sends the whole chat with each question. When the plan's usage runs out the agent says so; ChatGPT's **Settings → Usage** shows the limits, including the share you allow parc.
+- **What leaves the computer**, and only when you ask: your question, the fragments you share, and what the agent's searches and reads return. They go to OpenAI's API or to GitHub Copilot and count against that plan's usage. ChatGPT requests use `store: false` and send the conversation again with bounded tool results. When the plan's usage runs out the agent says so; ChatGPT's **Settings → Usage** shows the limits, including the share you allow parc.
+
+### Choosing evidence and keeping an answer
+
+Type **@** in the question, then part of a title or ID. Pick with the mouse or ↑/↓ and Enter. Expand a pin to inspect its vault, ID, saved revision and text, or remove it. Up to **four fragments**, including the current-fragment chip, go with a question (first 6,000 body characters and 300 title characters each). A changed or missing pin must be picked again. Selecting a pin does not contact the provider.
+
+**Synthesize connection…** in an expanded Related result prepares an Agent question with the seed and source. For an unsaved seed, the composer shows the draft text that **Ask** will share. You can edit it or close the tab without touching the draft. The Agent can propose a connection or say the evidence is insufficient; it cannot add links.
+
+**Copy Markdown** copies just that completed answer. **Review & save…** shows the exact Markdown, source revisions and destination vault. **Save fragment** creates one note. Unknown IDs, ambiguous quotes, changed or deleted sources, and references from another vault block the save. Ask a fresh question with the relevant pins to obtain new evidence. Old chats without evidence records remain readable and copyable, but an ID alone does not verify a citation. Only the accepted text and portable source references enter the vault; proof excerpts, model state and receipts stay in local chat storage.
+
+Tool output sent to a provider is limited to 30,000 UTF-16 code units per result and 60,000 total per request/turn. ChatGPT trims older and repeated results while retaining call/output pairs. Copilot starts a fresh SDK session with up to 20,000 characters of prior questions and answers. Neither operation edits the local transcript.
+
+**Evaluation:** from `parc-desktop/`, run `node bench/answers.cjs` for the [deterministic scorecard](bench/answer-scorecard.txt). It imports only the synthetic recall fixtures into a temporary vault, as of each seed date; labels stay in the scorer. A reference and a verbatim quote can both be accurate while the proposed connection is unsupported. Free-form interpretations not covered by a rubric need a human reader. `--live-copilot` explicitly opts into sending the same synthetic corpus to GitHub using a locally supplied `COPILOT_GITHUB_TOKEN` (optional `PARC_BENCH_MODEL`); there is no project-vault argument.
 
 ### parc's GitHub app
 
@@ -166,16 +208,23 @@ An organization that restricts third-party apps has to approve parc before its m
 
 ## Local dictation (optional)
 
-Install **whisper.cpp** so its `whisper-cli` program is on your PATH (e.g. `brew install whisper-cpp` on macOS, or your Linux distribution's package or an upstream build), or choose where it is in **Settings**. ffmpeg is not needed: the app converts recordings to the 16 kHz WAV whisper.cpp reads.
+On the installed Linux app, the CPU recognizer is bundled. For source builds, install **whisper.cpp** so `whisper-cli` is on your PATH (e.g. `brew install whisper-cpp` on macOS), or choose its location in **Settings**. You can also select a GPU-enabled CLI instead of the bundled one. ffmpeg is not needed: the app converts recordings to the 16 kHz WAV whisper.cpp reads.
 
 Then open **Settings → Dictation**:
 
+- **Microphone.** Use the system default or an available input. Opening Settings does not turn on the microphone. Save applies to the next recording in either window. If the device is gone, Dictate reports that it is using the default; permission denial does not trigger a retry.
 - **Languages you dictate in.** Add one or more. With one, every recording is in it; with several, a picker next to **Dictate** chooses the language of the next recording (the first is the default, and **Detect automatically** is always offered). With none, whisper detects the language.
 - **Speech model.** Five whisper.cpp models are listed with their size, and one is marked **Recommended** for your languages: an English-only model if you only dictate English (faster, and better at English), otherwise Large v3 Turbo, which is the most accurate for other languages but slower on computers without a GPU. **Download** fetches it from Hugging Face with progress and **Cancel**; a cancelled or interrupted download resumes where it stopped. The file is kept only if its SHA-256 matches the hash pinned in the app, and is stored under `models/` in Electron’s user data directory. The first model you download is the one dictation uses; **Use** switches between downloaded models, and the trash button deletes one. You can also choose a model file you already have.
 
 Apart from the Agent, downloading a model is the only time the app uses the network, and only when you press **Download**. If an English-only model is chosen while you dictate in other languages, Settings and the Dictate button say so (it would write English regardless). `PARC_WHISPER_MODEL` and `PARC_WHISPER_BIN` still work for terminal launches; Settings wins when both are set. Until dictation is ready the button reads **Set up dictation** and opens Settings.
 
-**Dictate** checks the configuration before opening the mic. Allow microphone access when prompted (macOS: System Settings → Privacy & Security → Microphone). Click **Stop & transcribe** or let the two-minute limit stop it; **Cancel recording** or Escape discards the recording. whisper-cli transcribes the audio on your machine, in the chosen language. The draft remains editable. There is no remote speech API and no automatic note save. The temporary WAV and transcript are removed after processing, including error exits; a force-kill or system crash may leave a `parc-speech-*` temp directory behind. Typing needs no microphone, speech model or credentials.
+**Dictate** opens one microphone stream after checking the configuration. The text meter reports quiet, signal or strong signal; it is not a transcription preview. **Stop & transcribe** releases the mic immediately and inserts the final text once, at the original selection. Escape discards the recording, even while the last chunk is being decoded. Only **Save** writes a fragment.
+
+There is no two-minute recording limit. A Web Audio processor collects up to 30 seconds of mono 16 kHz PCM, cuts at a quiet spot in the last two seconds if possible, and sends chunks to one local decoder in order. At a forced cut it overlaps 0.75 seconds and removes matching boundary words. Two chunks may be outstanding (including the one decoding) plus one being recorded: under 6 MB of float PCM, plus the in-flight WAV/IPC copies. If the queue fills, decoding fails, or text exceeds one million characters, recording stops with a message instead of silently dropping audio or inserting a partial transcript. Review the boundaries in continuous speech. The CLI's private temporary WAV and text files are removed on success, failure and cancellation.
+
+**Optional warm worker.** With whisper.cpp headers, libraries and pkg-config installed, run `make -C native` from `parc-desktop/`. The worker keeps the model behind a private pipe (no HTTP listener); it unloads after 60 seconds idle, on model/language change at next use, on cancellation or at shutdown. An absent or failed worker falls back to `whisper-cli`; an explicitly configured custom CLI still wins. Measure on your machine with `node bench/speech.cjs MODEL WAV en` (canonical mono 16 kHz PCM16 WAV).
+
+On this CPU with large-v3-turbo-q5_0 and the same short English ALSA “Front Center” sample: CLI 8.13 s, cold worker 8.17 s, warm worker 8.14 s — no meaningful latency gain on this sample. A 130-second sequence of recorded ALSA speaker labels decoded in five ordered chunks, with all 26 labels in order and no missing or repeated label at the boundaries. This does not replace a physical microphone check.
 
 Settings live in `settings.json` beside `vaults.json` in Electron’s user data directory.
 
@@ -192,4 +241,4 @@ npm run test:smoke   # requires a graphical session
 
 The smoke test runs in named sections: a pass lists them, a failure names the one it happened in. The sections build on each other, so a run stops at its first failure. It opens a temporary Electron window with a synthetic microphone and a stub recognizer. It checks that the app starts on Pulse, records, converts the recording to WAV in the renderer, saves, reopens and edits Markdown, searches the new revision, captures a todo and toggles it, reloads after an outside save, restores a draft across a window reload, checks cross-vault browsing, save routing and both graphs, then opens a fragment from Go to… (checking its preview), greps for a heading and opens the match, greps a PDF's page and a Markdown document's section and opens each there with the text found, filters the sidebar, groups it by type and by tag, folds a group and sorts by title and by creation, moves a todo across its board by drag and drop and by Shift+→ and undoes it, places a risk on the matrix and steps it down a row, switches to the risk board and opens it from Pulse, restores a version from History, archives and trashes with Undo, searches as it types and saves from the quick capture window, copies the quick capture command in Settings, previews a theme and cancels it, then adds two dictation languages (saving Dark with them) (checking the model list and its recommendation) and dictates in each, and writes a draft whose related fragments appear with their reasons and marked excerpts, keep their places as the draft grows, open in place and link into the draft. Around the first dictation it checks the panel's two empty states. It then works with tabs: closing all of them (each unsaved one asks), previews that the next click replaces, keeping one, opening beside, moving a tab between groups by key and by drag (to a new group, and along a strip), dropping a fragment from the list, closing and reopening, going to a group by key, and the layout and an unsaved draft in a split coming back after a reload. Last, it signs in to a fake ChatGPT from the Agent view, asks a question, checks the search the agent made and opens the fragment its answer cites; then it starts a new chat, goes back to the saved one (its tab, then in place once that is closed), asks a follow-up, finds it again after a reload, and deletes it and undoes that. Then it switches a new chat to GitHub Copilot, signs in through a fake github.com (checking the code it shows), asks a question on a fake Copilot SDK, and checks that the list marks each chat's provider. It does not test real speech accuracy, microphone hardware, or OpenAI's and GitHub's real sign-ins.
 
-Scope: a desktop workspace prototype, not a packaged installer. Recall comes from parc-server (`recall.context`), not from a desktop-only archive.
+Recall comes from parc-server (`recall.context`), not from a desktop-only archive.

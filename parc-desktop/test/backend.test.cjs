@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { archive, speechConfig, speechLanguage, checkWav, transcribe } = require('../backend.cjs');
+const { archive, binary, speechConfig, speechLanguage, checkWav, transcribe } = require('../backend.cjs');
 const { draftStore } = require('../drafts.cjs');
 const models = require('../models.cjs');
 // The parc-server children never see a meaning model this computer may have downloaded.
@@ -69,8 +69,7 @@ test('workspace lists archived and non-note fragments and editing preserves thei
   await store.init();
   // Seed through the ordinary CLI; the workspace must interoperate with its files and index.
   const { execFileSync } = require('node:child_process');
-  const local = path.resolve(__dirname, '../../target/debug/parc');
-  const cli = require('node:fs').existsSync(local) ? local : 'parc';
+  const cli = binary('parc');
   const run = (...args) => execFileSync(cli, ['--vault', vault, ...args], { encoding: 'utf8' });
   run('new', 'todo', '--title', 'Buy supplies', '--body', 'Paper', '--status', 'open', '--tag', 'errand');
   const [todo] = await store.list();
@@ -117,7 +116,9 @@ test('typed capture, field edits, stale-write conflicts and vault links', async 
   assert.equal((await store.archive(task.id, true, shipped.revision)).archived, true);
   assert.equal((await store.list()).find(r => r.id === task.id).archived, true);
   const back = await store.archive(task.id, false);
-  await store.remove(task.id);
+  assert.equal((await store.remove(task.id, task.revision)).conflict, true);
+  assert.equal((await store.get(task.id)).revision, back.revision);
+  await store.remove(task.id, back.revision);
   await assert.rejects(store.get(task.id));
   assert.equal((await store.untrash(task.id)).revision, back.revision);
   const versions = await store.history(task.id);
@@ -196,6 +197,28 @@ test('vault settings: types turn off, statuses rename with their fragments, new 
 test('no local model leaves speech unavailable', async () => {
   await assert.rejects(speechConfig({}), /speech model/);
   await assert.rejects(speechConfig({}, { whisperModel: 'relative/model.bin' }), /speech model/);
+});
+
+test('dictation selects Settings, then environment, then the private CLI, without silently substituting PATH', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'parc-cli-choice-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'private');
+  await fs.mkdir(bin);
+  const bundled = path.join(bin, 'whisper-cli'), fromPath = path.join(dir, 'whisper-cli');
+  const custom = path.join(dir, 'my recognizer'), missing = path.join(dir, 'missing');
+  for (const command of [bundled, fromPath, custom]) await fs.writeFile(command, '', { mode: 0o700 });
+  const choose = async (env, settings = {}, packaged = bin) =>
+    (await speechConfig(env, { whisperModel: __filename, ...settings }, packaged)).command;
+  assert.equal(await choose({ PATH: '' }), bundled);
+  assert.equal(await choose({ PATH: dir }), bundled);
+  assert.equal(await choose({ PATH: dir, PARC_WHISPER_BIN: 'whisper-cli' }), fromPath);
+  assert.equal(await choose({ PATH: '', PARC_WHISPER_BIN: missing }, { whisperBin: custom }), custom);
+  await assert.rejects(choose({ PATH: dir, PARC_WHISPER_BIN: custom }, { whisperBin: missing }), /Can’t find/);
+  await assert.rejects(choose({ PATH: dir, PARC_WHISPER_BIN: missing }), /Can’t find/);
+  await assert.rejects(speechConfig({}, {}, bin), /speech model/);
+  await fs.unlink(bundled);
+  await assert.rejects(choose({ PATH: dir }), /Bundled whisper-cli is missing/);
+  assert.equal(await choose({ PATH: dir }, {}, null), 'whisper-cli', 'source builds keep their PATH default');
 });
 for (const fail of [true, false]) {
   test(`temporary speech files are removed after ${fail ? 'failure' : 'success'}`, async () => {

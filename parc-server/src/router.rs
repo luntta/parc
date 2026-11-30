@@ -17,6 +17,7 @@ const READ_METHODS: &[&str] = &[
     "fragment.search",
     "fragment.grep",
     "fragment.backlinks",
+    "fragment.link_context",
     "recall.context",
     "meaning.status",
     "fragment.attachments",
@@ -103,6 +104,7 @@ impl Router {
             // Link methods
             "fragment.link" => methods::link::link(vault, params),
             "fragment.unlink" => methods::link::unlink(vault, params),
+            "fragment.link_context" => methods::link::context(vault, params),
             "fragment.backlinks" => methods::link::backlinks(vault, params),
 
             // Recall: related fragments for a fragment or a draft
@@ -166,6 +168,10 @@ pub fn map_parc_error(e: parc_core::ParcError) -> RpcError {
         // value the schema refuses, an unknown type, a pre-hook veto, a
         // fragment that doesn't exist, an ID prefix that names several, a
         // query that doesn't parse. The client can correct these.
+        ParcError::RevisionConflict {
+            updated_at,
+            revision,
+        } => RpcError::conflict(&updated_at, &revision),
         ParcError::ValidationError(_)
         | ParcError::SchemaNotFound(_)
         | ParcError::FragmentNotFound(_)

@@ -3,6 +3,8 @@
 // Answers are Markdown shown as the editor's preview shows a fragment, so [[ID]] citations read as titles and open
 // their fragment. Each Agent tab holds one chat. A chat is saved (on this computer) once a question gets an answer,
 // and then keeps the vaults it was started in; an empty chat lists the saved ones to go back to.
+import { answerActions } from './answer-actions.js';
+import { pinPicker } from './agent-pins.js';
 import { markdownPreview } from './editor.js';
 import { icon, typeIcon } from './icons.js';
 
@@ -43,7 +45,7 @@ export function agentChat(host, deps) {
   const context = el('div', 'agent-context'), where = el('span', 'agent-where');
   const about = el('button', 'chip agent-about'); about.type = 'button';
   const input = el('textarea', 'agent-input');
-  input.rows = 1; input.placeholder = 'Ask about your notes…'; input.setAttribute('aria-label', 'Question for the agent');
+  input.rows = 1; input.placeholder = 'Ask about your notes… (@ to pin a fragment)'; input.setAttribute('aria-label', 'Question for the agent');
   const row = el('div', 'agent-compose-row'), hint = el('span', 'agent-keys', 'Enter asks, Shift+Enter starts a new line');
   const another = button('New chat', { glyph: 'compose', onClick: e => fresh(clickHow(e)) });
   const ask = button('Ask', { variant: 'default' }); ask.setAttribute('type', 'submit');
@@ -56,12 +58,15 @@ export function agentChat(host, deps) {
   // for new chats and searches the vaults in view. Once saved it keeps both for good.
   let chat = { id: deps.chatId || newId(), provider: null, title: '', vaults: null };
   let accounts = { chatgpt: {}, copilot: {} }, preferred = 'chatgpt', models = { chatgpt: null, copilot: null }, problem = '', code = null;
-  let busy = false, sharing = true, turn = null, last = '', wantFocus = false;
+  let busy = false, sharing = !deps.connection, turn = null, last = '', wantFocus = false;
   let loading = deps.chatId ? load(deps.chatId) : null, saved = [];
   const texts = []; // every answer's text parts, to paint again when citations resolve differently
   const searched = () => chat.vaults ? vaultNames(chat.vaults) : scope().vaults.map(v => ({ ...v, open: true }));
+  const pinHost = el('div', 'agent-pins'); input.before(pinHost);
+  const pins = pinPicker({ host: pinHost, input, api, rows: deps.rows, vaults: searched, el, notify, changed: paintContext, initial: deps.connection?.pins });
+  if (deps.connection) input.value = deps.connection.prompt;
   const links = () => deps.links(searched().map(v => v.path));
-  const share = () => { const s = subject(); return sharing && s && searched().some(v => v.path === s.vault) ? s : null; };
+  const share = () => { const s = subject(); return sharing && !pins.selected().some(p => p.vault === s?.vault && p.id === s?.id) && s && searched().some(v => v.path === s.vault) ? s : null; };
   const empty = () => !log.children.length;
   const current = () => chat.provider || preferred;
   const signedIn = () => !!accounts[current()]?.signedIn;
@@ -298,7 +303,7 @@ export function agentChat(host, deps) {
     if (t.current?.kind === 'text') return t.current;
     const box = el('div', 'agent-text');
     t.parts.append(box);
-    t.current = { kind: 'text', box, text: '', view: markdownPreview(box), frame: 0 };
+    t.current = { kind: 'text', box, links: { resolve: id => t.citations?.[id] && deps.links([t.citations[id]]).resolve(id), open: (id, ...args) => t.citations?.[id] && deps.links([t.citations[id]]).open(id, ...args) }, text: '', view: markdownPreview(box), frame: 0 };
     texts.push(t.current);
     return t.current;
   }
@@ -312,7 +317,7 @@ export function agentChat(host, deps) {
   // Repaints the streaming text at most once a frame.
   function showText(part) {
     if (part.frame) return;
-    part.frame = requestAnimationFrame(() => { part.frame = 0; part.view.show(part.text, { links: links() }); });
+    part.frame = requestAnimationFrame(() => { part.frame = 0; part.view.show(part.text, { links: part.links }); });
   }
   function describeStep(name, args) {
     let a = {};
@@ -378,32 +383,37 @@ export function agentChat(host, deps) {
 
   async function send(text) {
     text = text.trim();
-    if (!text || busy || !signedIn() || loading) return;
+    if (!text || busy || pins.pending() || !signedIn() || loading) return;
     const vaults = searched();
     if (!vaults.length) { notify('Open a vault first.'); return; }
     if (vaults.some(v => !v.open)) { notify('This chat searches a vault that isn’t open in parc. Open it to go on, or start a new chat.'); return; }
+    const refs = [...pins.selected()];
+    if (refs.some(p => !vaults.some(v => v.path === p.vault))) { notify('Remove pins outside this chat’s scope before asking.'); return; }
+    if (share()) refs.push(share());
+    if (refs.length > 4) { notify('Choose up to four fragments, including the current fragment.'); return; }
     busy = true; last = text;
-    const shared = share(), mark = question(text, null);
+    const mark = question(text, null);
     turn = answer();
     turn.shared = mark; turn.li.setAttribute('aria-busy', 'true'); turn.waiting.hidden = false;
-    input.value = ''; grow(); paint();
+    input.value = ''; input.disabled = pinHost.inert = true; grow(); paint();
     turn.li.scrollIntoView({ block: 'nearest' });
     const t = turn;
     let reply;
-    try { reply = await api.agentAsk(chat.id, { text, vaults: vaults.map(v => v.path), subject: shared ? { vault: shared.vault, id: shared.id } : null, provider: current() }); }
+    try { reply = await api.agentAsk(chat.id, { text, vaults: vaults.map(v => v.path), connection: !!deps.connection && !chat.vaults, pins: refs.map(({ vault, id, revision }) => ({ vault, id, revision })), provider: current() }); }
     catch (err) { reply = { error: cleanError(err) }; }
-    busy = false; turn = null;
+    busy = false; input.disabled = pinHost.inert = false; turn = null;
     t.li.removeAttribute('aria-busy'); t.waiting.hidden = true;
     // The final text, painted now rather than on the next frame.
-    if (t.current?.kind === 'text') { cancelAnimationFrame(t.current.frame); t.current.frame = 0; t.current.view.show(t.current.text, { links: links() }); }
+    if (t.current?.kind === 'text') { cancelAnimationFrame(t.current.frame); t.current.frame = 0; t.current.view.show(t.current.text, { links: t.current.links }); }
     if (reply?.error) {
+      input.value = text; grow();
       t.li.dataset.failed = '';
       t.foot.append(el('p', 'agent-error', reply.cancelled ? 'Stopped. This question isn’t part of the chat.' : reply.error));
       if (!reply.cancelled && !reply.signedOut) t.foot.append(button('Try again', { variant: 'outline', onClick: () => { t.li.previousElementSibling?.remove(); t.li.remove(); send(text); } }));
       if (reply.signedOut) { models[current()] = null; await refreshAccount(); }
     } else {
       // The answer as saved, in place of what streamed: a late event can't leave it short.
-      if (reply.chat.turn?.parts) fill(t, reply.chat.turn.parts);
+      if (reply.chat.turn?.parts) completed(t, reply.chat.turn, reply.chat.questions - 1);
       if (!t.parts.querySelector('.agent-text')) t.foot.append(el('p', 'agent-note', 'The agent gave no answer.'));
       const before = JSON.stringify([chat.title, chat.vaults]);
       chat = { ...chat, provider: reply.chat.provider, title: reply.chat.title, vaults: reply.chat.vaults };
@@ -420,10 +430,11 @@ export function agentChat(host, deps) {
     if (!shown) { notify('That chat was deleted.'); chat = { id: newId(), provider: null, title: '', vaults: null }; changed(); paint(); return; }
     clear();
     chat = { id: shown.id, provider: shown.provider, title: shown.title, vaults: shown.vaults };
+    let index = 0; pins.clear();
     for (const entry of shown.turns) {
       if (entry.role === 'user') { question(entry.text, entry.shared); last = entry.text; continue; }
       const t = answer();
-      fill(t, entry.parts);
+      completed(t, entry, index++);
       if (!entry.parts.some(p => p.kind === 'text')) t.foot.append(el('p', 'agent-note', 'The agent gave no answer.'));
     }
     changed(); paint();
@@ -432,6 +443,10 @@ export function agentChat(host, deps) {
   function dropTexts() { for (const part of texts) { cancelAnimationFrame(part.frame); part.view.destroy(); } texts.length = 0; }
   function clear() { dropTexts(); log.replaceChildren(); turn = null; last = ''; }
   // An answer's parts as saved: its steps and its text, drawn afresh.
+  function completed(t, entry, index) {
+    t.citations = entry.citations; fill(t, entry.parts);
+    answerActions(t.foot, { el, button, api, chat: chat.id, index, parts: entry.parts, vaults: searched, openSource: (v, s, e) => deps.links([v]).open(s.id, e, s.part ? { part: s.part } : undefined), notify });
+  }
   function fill(t, parts) {
     t.parts.replaceChildren(); t.steps.clear(); t.current = null;
     for (let i = texts.length - 1; i >= 0; i--) {
@@ -439,7 +454,7 @@ export function agentChat(host, deps) {
     }
     for (const part of parts) {
       if (part.kind === 'steps') { for (const s of part.steps) stepDone(step(t, s), s.ok, s.text); }
-      else { const p = textPart(t); p.text = part.text; p.view.show(p.text, { links: links() }); }
+      else { const p = textPart(t); p.text = part.text; p.view.show(p.text, { links: p.links }); }
     }
   }
 
@@ -462,9 +477,9 @@ export function agentChat(host, deps) {
       wantFocus = false;
     },
     /** Shown again: the fragment used last may have changed. */
-    shown() { paintContext(); paintStart(); },
+    shown() { pins.refresh(); paintContext(); paintStart(); },
     /** Citations resolve again: the fragments in view changed. */
-    relink() { for (const part of texts) if (!part.frame) part.view.show(part.text, { links: links() }); },
+    relink() { for (const part of texts) if (!part.frame) part.view.show(part.text, { links: part.links }); },
     /** Puts the caret in the question box; true when it could (signed in), else after the next render. */
     focus() { if (signedIn() && !loading) { input.focus(); return true; } wantFocus = true; return false; },
     /** Shows a saved chat here, in place of this empty one. */

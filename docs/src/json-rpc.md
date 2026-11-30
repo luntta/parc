@@ -73,7 +73,7 @@ Batch requests are supported — send a JSON array of requests, receive a JSON a
 | `-32601` | Method not found | Unknown method name |
 | `-32602` | Invalid params | Missing or wrong parameter types, unknown schema type, a value the schema rejects, or a `pre-*` hook that refused the write |
 | `-32603` | Internal error | Core library error (fragment not found, index error, etc.) |
-| `-32010` | Conflict | `fragment.update` or `fragment.archive` named an `expected_revision` (or `expected_updated_at`) the fragment on disk no longer has. `data.updated_at` is the current one |
+| `-32010` | Conflict | `fragment.update`, `fragment.archive` or `fragment.delete` named an `expected_revision` (or `expected_updated_at`) the fragment on disk no longer has. `data.updated_at` is the current one |
 
 Internal errors include `data` with the error message string.
 
@@ -94,6 +94,8 @@ Create a new fragment.
 | `tags` | string[] | no | Tags |
 | `body` | string | no | Markdown body |
 | `links` | string[] | no | IDs to link to |
+| `expected_sources` | object | no | For a reviewed answer, map each full source ID to its accepted file revision. Writer rejects other links and rechecks revisions after pre-hooks. |
+| `reviewed_id` | string | no | With `expected_sources`, reserve this full ULID for create. An existing fragment is never overwritten; after a lost reply, read this ID before retrying. |
 | `status` | string | no | Status value |
 | `priority` | string | no | Priority level |
 | `due` | string | no | Due date (ISO 8601 or relative: `today`, `tomorrow`, etc.) |
@@ -147,9 +149,9 @@ Returns the updated fragment object.
 
 ### fragment.delete
 
-Soft-delete a fragment (moves to trash).
+Soft-delete a fragment (moves to trash). An optional revision refuses to trash a file that changed after review.
 
-**Params:** `{ "id": "<id-or-prefix>" }`
+**Params:** `{ "id": "<id-or-prefix>", "expected_revision": "<optional>" }`
 
 **Result:** `{ "id": "<full-id>", "deleted": true }`
 
@@ -268,6 +270,14 @@ List all fragments linking to a given fragment.
 **Params:** `{ "id": "<id-or-prefix>" }`
 
 **Result:** Array of `{ "id", "type", "title" }`.
+
+### fragment.link_context
+
+Read the resolved links in each direction for a saved fragment.
+
+**Params:** `{ "id": "<id-or-prefix>" }`
+
+**Result:** `{ "outgoing": [...], "backlinks": [...] }`. Each entry has `id`, `type`, `title` and `excerpt` (the first matching source line, shortened around the link, or null for a metadata-only link). Self-links, ambiguous targets and missing targets are omitted.
 
 ### fragment.attach
 

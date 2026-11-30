@@ -11,6 +11,8 @@ import { typeView, dragging } from './board.js';
 import { relatedPanel } from './related.js';
 import { workspace, FRAGMENT } from './tabs.js';
 import { agentChat } from './agent.js';
+import { bulkActions } from './bulk-actions.js';
+import { pinnedSearches } from './pinned-searches.js';
 import { sidebarList } from './sidebar.js';
 import { renderTrashView, renderDoctorView, pulseDailySections } from './views.js';
 import { workspacePersistence } from './workspace-persistence.mjs';
@@ -49,6 +51,14 @@ const remember = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch { /* not persisted */ } }
 };
+
+const pins = pinnedSearches({ $, el, vaults: () => vaults, notify: status, run: (savedScope, query, event) => action(async () => {
+  const target = savedScope === '@all' ? '' : savedScope, how = clickHow(event);
+  if (scope !== target) await switchScope(savedScope);
+  if (scope !== target || (target && !vaults.some(v => v.path === target))) return;
+  await openView('search', { query, how: { ...how, keep: true } });
+  rememberWorkspace();
+}) });
 
 // ── Small DOM and text helpers ──
 function el(tag, className = '', text) {
@@ -221,6 +231,17 @@ function docTab(note = null, draftId = null) {
   // Fragments that bear on what is being written, from the open fragment's vault, or from every vault in view
   // for a new capture. Asked again as you type or dictate; see related.js.
   d.related = relatedPanel(ui.related, {
+    synthesize: source => {
+      const seed = recallSeed(d); if (!seed) return;
+      const draft = !d.opened || d.dirty;
+      const pins = [{ ...source, text: source.excerpts?.map(e => e.text).join('\n') }];
+      if (d.opened) pins.unshift({ ...d.opened, body: (d.opened.body || '').slice(0, 6000) });
+      const v = viewTab('agent');
+      v.connection = { pins, paths: [...new Set(pins.map(p => p.vault))],
+        prompt: 'Propose one connection supported by the selected fragments, citing each saved source by its full ID. If the evidence is insufficient, say so instead.' +
+          (draft ? '\n\nUnsaved draft to share with this question:\n' + seed.text : '') };
+      ws.keep(d); ws.open(v, { ...placement({ side: ws.groups.length < 2, tab: true }), focus: true });
+    },
     seed: () => recallSeed(d), recall: api.recall, note: api.note,
     open: s => openRow({ vault: s.vault, id: s.id }),
     link: s => { d.editor.insert(`[[${d.links.shortId(s)}]]`); status(`Linked “${s.title || 'Untitled'}”.`); },
@@ -247,10 +268,12 @@ function viewTab(view, { type = null, target = null, query = '', chat = null } =
   ui.searchForm.hidden = view !== 'search';
   if (view === 'search') {
     ui.query.value = query;
+    ui.pinSearch.onclick = () => { if (!ui.pinSearch.hasAttribute('disabled')) pins.edit(ui.query.value.trim(), scope); };
     searchAssist(ui.query, { id: `queryAssist-${n}`, values: assistValues, describe: f => FILTER_HINTS[f] });
     // Results follow the box as you type; a search you typed keeps its tab.
     let timer = 0;
     ui.query.addEventListener('input', () => {
+      ui.pinSearch.toggleAttribute('disabled', true);
       clearTimeout(timer); ws.keep(v); ws.update(v); rememberWorkspace();
       timer = setTimeout(() => { if (ws.shown(v) && !halfTyped(ui.query.value.trim())) action(() => search(v)); }, 160);
     });
@@ -313,7 +336,7 @@ function activated(t, focus) {
   for (const g of ws.groups) {
     const s = g.shown;
     if (s?.kind === 'view' && s.stale) draw(s);
-    else if (s?.kind === 'doc') s.related.now();
+    else if (s?.kind === 'doc') { s.related.now(); if (s.linksStale) void loadNeighbors(s); }
     else if (s?.view === 'agent') s.agent?.shown();
   }
   syncPhase(); sidebar.markSelection({ scroll: true });
@@ -494,6 +517,15 @@ const linkable = d => { const v = linkVault(d); return v ? rowsIn(v) : rows; };
 const shortId = (id, pool) => { let n = 8; while (n < id.length && pool.some(r => r.id !== id && r.id.startsWith(id.slice(0, n)))) n++; return id.slice(0, n); };
 function linksFor(d) {
   const links = {
+    vault: () => linkVault(d), vaultName: name, report: status,
+    tags: () => [...new Set(rowsIn(linkVault(d)).flatMap(r => r.tags || []))].sort(),
+    external: url => api.openExternal(url).catch(status),
+    async create(vault, title, stillValid) {
+      if (!await api.confirmLinkTarget(vault, title) || !stillValid()) return null;
+      const note = await api.save(vault, { type: defaultType(vault), title, body: '', tags: [], fields: {} });
+      refreshRows(vault, [note.id]).catch(status);
+      return note;
+    },
     find(prefix) { const hits = linkable(d).filter(r => r.id.startsWith(prefix)); return hits.length === 1 ? hits[0] : null; },
     resolve(prefix) { const r = links.find(prefix); return r ? { title: r.title, type: r.type } : null; },
     open(prefix, e, extra) { const r = links.find(prefix); if (r) openRow(r, { ...clickHow(e), ...(extra || {}) }); },
@@ -589,7 +621,8 @@ function setSpeechPhase(value) {
   } else if (value !== 'recording') clearInterval(recordTimer);
   speechPhase = value; syncPhase();
 }
-const voice = dictation(api, setSpeechPhase, status, text => { const d = cur(); if (!d) return; d.editor.insert(text); d.related.now(); });
+let speechTarget;
+const voice = dictation(api, setSpeechPhase, status, text => { const { doc, range } = speechTarget; doc.editor.insert(text, range); doc.related.now(); });
 async function checkSpeech() {
   try { speech = await api.speechStatus(); } catch (err) { speech = { ready: false, problem: cleanError(err) }; }
   languageSwitch(); paint();
@@ -631,7 +664,7 @@ function paint() {
   if (glyph && glyph.dataset.name !== (recording ? 'stop' : 'mic')) {
     const next = icon(recording ? 'stop' : 'mic'); next.id = 'recordIcon'; next.dataset.name = recording ? 'stop' : 'mic'; glyph.replaceWith(next);
   }
-  $('cancel').hidden = !recording; $('recTime').hidden = !recording;
+  $('cancel').hidden = speechPhase === 'idle'; $('recTime').hidden = !recording;
   const unsavable = busy || !d?.dirty || !destination(d) || isEmpty(d);
   $('save').toggleAttribute('disabled', unsavable);
   $('save').setAttribute('variant', unsavable && phase !== 'saving' ? 'outline' : 'default'); // a disabled primary reads as a grey slab
@@ -668,6 +701,7 @@ function vaultMark(path) {
   return avatar;
 }
 function options() {
+  pins.render();
   const menu = $('vaultMenu');
   menu.querySelectorAll('aihio-dropdown-item, aihio-dropdown-separator').forEach(n => n.remove());
   const item = (value, label, mark, current, hint) => {
@@ -705,7 +739,7 @@ function closeVault(p = scope) {
     const res = await api.closeVault(p);
     if (!res?.closed) return;
     const oldName = name(p);
-    vaults = res.vaults;
+    bulk.reset(); vaults = res.vaults;
     schemas.delete(p); outside.delete(p);
     for (const d of docTabs()) if (d.opened?.vault === p && !d.dirty) ws.remove(d);
     for (const v of viewTabs()) if (v.view === 'history' && v.target?.vault === p) ws.remove(v);
@@ -738,6 +772,7 @@ function switchScope(target) {
     if (seq !== scopeSeq) return;
     await loadSchemas((scope ? [scope] : vaults.map(v => v.path)).filter(p => !schemas.has(p)));
     if (seq !== scopeSeq) return;
+    if (old !== scope) bulk.reset();
     remember.set(SCOPE, scope);
     for (const d of docTabs()) {
       if (!d.opened && !d.dirty && !enabledTypes(destination(d)).some(s => s.name === d.fresh.type)) d.fresh = { ...blankCapture(d), tags: d.fresh.tags };
@@ -761,6 +796,7 @@ async function collect(query = '') {
 // The list after a write. In vault `p` with `ids`: only those fragments' rows are fetched and put in place (one that
 // no longer comes back, trashed, leaves). In `p` alone: only that vault is listed again. With neither: everything.
 async function refreshRows(p = null, ids = null) {
+  invalidateLinks(p);
   const view = scope;
   if (p && !inScope(p)) {
     if (outside.has(p)) { outside.set(p, await listVault(p)); for (const d of docTabs()) d.editor.refresh(); }
@@ -893,7 +929,9 @@ function sideRow(r, { created = false, mark = 'type' } = {}) {
   if (r.archived) b.dataset.archived = '';
   if (isOpenHere(r)) b.setAttribute('aria-current', 'page');
   else if (tabOf(r)) b.dataset.open = ''; // open in another tab
-  rowEvents(b, r);
+  if (bulk.active) {
+    lead.replaceWith(el('span', 'lead bulk-check')); bulk.attach(b, r);
+  } else rowEvents(b, r);
   return b;
 }
 const sideItem = (r, options) => { const li = el('li'); li.append(sideRow(r, options)); return li; };
@@ -1032,6 +1070,25 @@ const sidebar = sidebarList($('recent'), {
   currentKey: () => cur()?.opened ? key(cur().opened) : null,
   currentType: () => tab?.kind === 'view' && tab.view === 'type' ? tab.viewType : null,
   isOpenTab: k => docTabs().some(d => d.opened && key(d.opened) === k)
+});
+const bulk = bulkActions({
+  $, el, key, name, api, list, status, cleanError, busy: () => blocking() || phase === 'loading',
+  statuses: r => schemas.get(r.vault)?.find(s => s.name === r.type)?.fields.find(f => f.name === 'status' && f.kind === 'enum')?.values || [],
+  isDirty: r => { const d = tabOf(r); return !!(d?.dirty || d?.saving); },
+  async refresh(saved, op) {
+    const touched = new Map();
+    for (const r of saved) {
+      if (!touched.has(r.vault)) touched.set(r.vault, []);
+      touched.get(r.vault).push(r.id);
+      const d = tabOf(r);
+      if (op === 'trash') {
+        if (d && !d.dirty) ws.remove(d);
+        for (const v of viewTabs()) if (v.view === 'history' && key(v.target) === key(r)) ws.remove(v);
+      } else if (d && !d.dirty) await refreshDoc(d);
+    }
+    for (const [vault, ids] of touched) await refreshRows(vault, ids);
+    if (touched.size) refreshViews(true);
+  }
 });
 function list() {
   const shown = ordered(visible()), narrowed = !!filterText.trim() || openOnly;
@@ -1535,6 +1592,7 @@ async function flushChanges() {
   finally { refreshing = false; if (changedVaults.size || changedSchemas.size) setTimeout(flushChanges); }
 }
 async function refreshVault(p) {
+  invalidateLinks(p);
   const view = scope;
   if (inScope(p)) {
     const next = await collect();
@@ -1729,18 +1787,49 @@ function detachFile(d, filename) {
   });
 }
 
-// A fragment tab's Graph section: what links to it and what it links to, as saved.
+// Link evidence belongs to saved revisions, never to the unsaved editor.
+function invalidateLinks(vault) {
+  for (const d of docTabs()) if (d.opened && (!vault || d.opened.vault === vault)) {
+    d.linksStale = true;
+    if (ws.shown(d)) void loadNeighbors(d);
+  }
+}
 async function loadNeighbors(d) {
-  const f = d.opened, section = d.ui.docGraph;
+  const f = d.opened, section = d.ui.docGraph, body = d.ui.docGraphBody;
+  const request = d.linkRequest = Symbol();
+  d.linksStale = false;
   if (!f) { section.hidden = true; return; }
-  const items = (await api.list(f.vault, `is:all linked:${f.id}`)).map(r => ({ ...r, vault: f.vault }));
-  if (d.opened !== f) return;
+  let context;
+  try { context = await api.linkContext(f.vault, f.id); }
+  catch {
+    if (d.linkRequest === request && d.opened === f) {
+      section.hidden = false; d.ui.docGraphNote.textContent = '';
+      body.replaceChildren(el('p', 'graph-none', 'Saved links are unavailable.'));
+    }
+    return;
+  }
+  if (d.linkRequest !== request || d.opened !== f) return;
   section.hidden = false;
-  d.ui.docGraphNote.textContent = items.length ? `${items.length} linked, as saved` : '';
-  if (items.length) { d.ui.docGraphBody.replaceChildren(graph(f, items)); return; }
-  const prefix = shortId(f.id, rowsIn(f.vault)), hint = el('p', 'graph-none');
-  hint.append('No links yet. Type ', el('code', '', '[['), ' to link another fragment from here, or mention ', el('code', '', `[[${prefix}]]`), ' in one.');
-  d.ui.docGraphBody.replaceChildren(hint);
+  const items = new Map(), groups = [];
+  for (const [direction, label] of [['outgoing', 'Outgoing links'], ['backlinks', 'Backlinks']]) {
+    const group = el('div', 'link-direction'); group.dataset.direction = direction;
+    group.append(el('h3', '', label));
+    if (!context[direction].length) group.append(el('p', 'graph-none', direction === 'outgoing' ? 'No outgoing links.' : 'No other fragments link here.'));
+    for (const item of context[direction]) {
+      const r = { ...item, vault: f.vault }, b = el('button', 'link-neighbor'); b.type = 'button';
+      items.set(r.id, r); b.append(el('span', '', r.title || 'Untitled'));
+      if (direction === 'backlinks') b.append(el('small', '', r.excerpt || 'Linked in metadata'));
+      rowEvents(b, r); group.append(b);
+    }
+    groups.push(group);
+  }
+  d.ui.docGraphNote.textContent = 'As saved';
+  // Preserve the local graph without making readers pass it to get to the referring line.
+  if (items.size) {
+    const details = el('details', 'link-map'); details.open = body.querySelector('.link-map')?.open || false;
+    details.append(el('summary', '', 'Local graph'), graph(f, items.values())); groups.push(details);
+  }
+  body.replaceChildren(...groups);
 }
 
 // ── History ──
@@ -1982,12 +2071,13 @@ async function search(v) {
   if (v.searching) return;
   v.searching = true;
   const out = v.ui.results, input = v.ui.query;
-  let q, found, failure = null;
+  v.ui.pinSearch.toggleAttribute('disabled', true);
+  let q, searchedScope, found, failure = null;
   try {
     do {
-      q = input.value.trim();
+      searchedScope = scopeSeq; q = input.value.trim();
       try { found = await collect(q); failure = null; } catch (err) { failure = err; }
-    } while (input.value.trim() !== q);
+    } while (input.value.trim() !== q || searchedScope !== scopeSeq);
   } finally { v.searching = false; }
   ws.update(v);
   if (failure) {
@@ -1998,6 +2088,7 @@ async function search(v) {
     alert.children[0].slot = 'title'; alert.children[1].slot = 'description';
     out.replaceChildren(alert); return;
   }
+  v.ui.pinSearch.toggleAttribute('disabled', !q);
   out.replaceChildren();
   if (!found.length) { out.append(q ? emptyState(`Nothing matches “${q}”`, 'Try fewer words, or drop a filter.') : emptyState('No fragments yet', 'Captures you save will be searchable here.')); return; }
   out.append(section(q ? `${found.length} ${found.length === 1 ? 'match' : 'matches'}` : 'Every fragment', q ? '' : 'Newest first'), rowList(found, { withSnippet: true }));
@@ -2128,7 +2219,7 @@ async function renderView(v) {
   ws.update(v);
   if (view === 'search') {
     intro.textContent = `Titles, bodies and fields in ${scope ? where : 'every opened vault'}. Combine words with filters; every term must match. Tab completes filters.`;
-    hints(v);
+    ui.pinSearch.toggleAttribute('disabled', true); hints(v);
     if (ui.query.value.trim() || v.everything) await search(v); else out.replaceChildren();
     return;
   }
@@ -2195,7 +2286,7 @@ const agentVaults = paths => paths.map(p => {
 });
 function agentSubject() {
   const o = recentDoc?.opened;
-  return o ? { vault: o.vault, id: o.id, title: o.title, type: o.type } : null;
+  return o ? { vault: o.vault, id: o.id, title: o.title, type: o.type, revision: o.revision } : null;
 }
 // Citations resolve in the chat's vaults; a prefix names one fragment there or none.
 function agentLinks(paths) {
@@ -2286,7 +2377,8 @@ const chatTab = id => viewTabs().find(t => t.view === 'agent' && (t.agent ? t.ag
 async function renderAgent(v) {
   v.ui.intro.textContent = 'Ask about your notes. The agent searches and reads your fragments to answer, and cites the ones it used. It can’t change anything.';
   v.agent ||= agentChat(v.ui.results, {
-    api, chatId: v.chatId, scope: agentScope, vaultNames: agentVaults, subject: agentSubject, links: agentLinks, clickHow,
+    api, chatId: v.chatId, rows: rowsIn, connection: v.connection,
+    scope: v.connection ? () => ({ vaults: agentVaults(v.connection.paths).filter(x => x.open), label: agentVaults(v.connection.paths).map(x => x.name).join(', ') }) : agentScope, vaultNames: agentVaults, subject: agentSubject, links: agentLinks, clickHow,
     notify: (message, act) => status(message, act),
     open: (id, how) => openChat(id, how, v), fresh: how => newChat(how), remove: deleteChat,
     changed: () => {
@@ -2373,12 +2465,25 @@ async function openVaultSettings() {
 $('vaultSettingsLink').addEventListener('click', () => { $('settings').close(); openVaultSettings(); });
 
 // ── Go to… (Ctrl+K) ──
+function findInDocument() {
+  const d = cur();
+  if (!d || blocking()) return;
+  if (d.sourceViewer?.isActive()) d.ui.railNotes.click();
+  d.editor.find();
+}
+function toggleHeadingOutline(d = cur()) {
+  if (!d || blocking()) return;
+  if (d.sourceViewer?.isActive()) d.ui.railNotes.click();
+  d.editor.toggleOutline();
+}
 function commands() {
   const out = [], add = (label, run, extra = {}) => out.push({ label, run, ...extra });
   const startAs = defaultType(scope), d = cur();
   add('New capture', () => newCapture(), { icon: 'plus', keys: `${mod} N`, keywords: `${startAs} create` });
   for (const s of enabledTypes(scope)) if (s.name !== startAs) add(`New ${s.name}`, () => newCapture(s.name), { glyph: typeIcon(s.name), keywords: 'create capture' });
   add('Search', () => action(() => openView('search')), { icon: 'search', keys: `${mod} F` });
+  if (d) add('Find and replace in document', findInDocument, { icon: 'search', keys: isMac ? '⌘ ⌥ F' : 'Ctrl H', keywords: 'search current fragment body' });
+  if (d) add('Toggle heading outline', () => toggleHeadingOutline(d), { icon: 'list', keys: `${mod} Shift O`, keywords: 'headings navigate markdown' });
   add('Search inside fragments', () => goTo.open('/'), { icon: 'search', keys: `${mod} Shift F`, keywords: 'grep text find lines body content' });
   add('Graph of the vault', () => action(() => openView('graph')), { icon: 'graph', keys: 'G', keywords: 'links' });
   add('Pulse', () => action(() => openView('pulse')), { icon: 'pulse', keys: 'P', keywords: 'stats counts home' });
@@ -2429,6 +2534,11 @@ function commands() {
   add('New vault…', () => switchScope('@create'), { icon: 'folderPlus', keywords: 'vault create init' });
   for (const v of vaults) if (v.removable) add(`Remove ${v.name} vault…`, () => closeVault(v.path), { icon: 'x', keywords: 'vault close forget' });
   add(side.collapsed ? 'Show sidebar' : 'Hide sidebar', toggleSidebar, { icon: 'sidebar', keys: `${mod} \\` });
+  const zoom = (label, direction, key, icon) => add(label, () => api.zoomWorkspace(direction).catch(status),
+    { icon, keys: `${mod} ${key}`, keywords: 'workspace zoom interface size', restoreFocus: true });
+  zoom('Zoom in on workspace', 'in', '+', 'zoomIn');
+  zoom('Zoom out of workspace', 'out', '−', 'zoomOut');
+  zoom('Reset workspace zoom to 100%', 'reset', '0', 'fit');
   add(openOnly ? 'Show every fragment in the list' : 'Show only open fragments in the list', toggleOpenOnly, { icon: 'check', keywords: 'filter done' });
   const sidebar = { icon: 'sort', keywords: 'sidebar list group sort order' };
   for (const [gr, label] of Object.entries({ type: 'Group the list by type', tag: 'Group the list by tag', none: 'Ungroup the list' })) {
@@ -2545,7 +2655,7 @@ $('openSettings').onclick = () => openSettings().catch(status);
 $('quickCapture').onclick = () => api.openCapture().catch(status);
 $('fragmentMenu').addEventListener('aihio-select', e => {
   e.stopPropagation();
-  ({ attach: attachFiles, history: showHistory, copy: copyLink, archive: toggleArchive, trash: trashOpened })[e.detail.value]?.(cur());
+  ({ attach: attachFiles, history: showHistory, outline: toggleHeadingOutline, copy: copyLink, archive: toggleArchive, trash: trashOpened })[e.detail.value]?.(cur());
 });
 $('vaultMenu').addEventListener('aihio-select', e => {
   const v = e.detail.value;
@@ -2570,7 +2680,8 @@ $('record').onclick = async () => {
   if (!speech.ready) await checkSpeech(); // whisper.cpp may have been installed since the app started
   if (speechPhase !== 'idle' || cur()?.saving) return;
   if (!speech.ready) return openSettings().catch(status);
-  voice.start();
+  if (!cur()) return;
+  speechTarget = { doc: cur(), range: cur().editor.range() }; voice.start();
 };
 $('cancel').onclick = () => voice.stop(true);
 // The nav opens its view in the current group; Ctrl+click opens it beside.
@@ -2578,9 +2689,14 @@ for (const b of $('sidebar').querySelectorAll('[data-view]')) {
   b.onclick = e => b.dataset.view === 'capture' ? newCapture() : action(() => openView(b.dataset.view, { how: clickHow(e) }));
 }
 document.addEventListener('keydown', e => {
-  if (goTo.isOpen || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
-  if (e.key === 'Escape' && phase === 'recording') return voice.stop(true);
+  if (goTo.isOpen || $('bulkDialog').hasAttribute('open') || $('pinDialog').hasAttribute('open') || $('settings').hasAttribute('open') || vaultPanel.isOpen || ws.menuOpen) return;
+  if (e.key === 'Escape' && speechPhase !== 'idle') return voice.stop(true);
   const ctrl = (e.metaKey || e.ctrlKey) && !e.altKey, k = e.key.toLowerCase();
+  if (cur() && !e.shiftKey && !e.isComposing &&
+      ((!isMac && e.ctrlKey && !e.metaKey && !e.altKey && k === 'h') ||
+       (isMac && e.metaKey && !e.ctrlKey && e.altKey && e.code === 'KeyF'))) {
+    e.preventDefault(); findInDocument(); return;
+  }
   // Tabs and groups, as in a code editor: Ctrl+Tab and Ctrl+PgUp/PgDn step through the group's tabs, Ctrl+Alt+←/→
   // moves the tab to the next group (opening one), Ctrl+1–4 goes to a group, Alt+1–9 to a tab (9: the last).
   if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {

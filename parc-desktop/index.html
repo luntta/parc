@@ -29,6 +29,11 @@
       <button type="button" data-view="agent" aria-keyshortcuts="A"><i data-icon="agent" class="icon"></i><span>Agent</span><kbd aria-hidden="true">A</kbd></button>
     </nav>
 
+    <section id="pinnedSearches" class="pinned-searches" aria-labelledby="pinLabel" hidden>
+      <h2 id="pinLabel">Pinned searches</h2>
+      <ul id="pinList"></ul>
+    </section>
+
     <section class="list" aria-labelledby="listHeading">
       <h2 id="listHeading" class="sr">Fragments</h2>
       <div class="list-tools">
@@ -38,9 +43,14 @@
           <span id="count"></span>
         </div>
         <button type="button" id="openOnly" class="chip" aria-pressed="false" title="Show only open work: hide done, closed and archived fragments"><i data-icon="ring" class="icon"></i>Open</button>
+        <button type="button" id="bulkToggle" class="chip" aria-pressed="false" title="Select fragments for a bulk action">Select</button>
         <aihio-dropdown id="listView" class="list-view" align="end">
           <aihio-button slot="trigger" variant="ghost" size="icon" aria-label="Group and sort the list" title="Group and sort the list"><i data-icon="sort" class="icon"></i></aihio-button>
         </aihio-dropdown>
+      </div>
+      <div id="bulkBar" class="bulk-bar" hidden>
+        <span id="bulkCount" role="status">0 selected</span>
+        <aihio-button id="bulkReview" size="sm" variant="outline" disabled>Review…</aihio-button>
       </div>
       <p id="empty">Opening vault…</p>
       <ul id="recent" aria-labelledby="listHeading"></ul>
@@ -66,6 +76,7 @@
 
     <aihio-button id="sidebarShow" class="strip-icon" variant="ghost" size="icon" aria-label="Show sidebar" aria-controls="sidebar" aria-keyshortcuts="Control+Backslash" title="Show sidebar (Ctrl+\)"><i data-icon="sidebar" class="icon"></i></aihio-button>
     <aihio-cluster id="docActions" gap="tight" align="center" class="actions">
+      <span id="micLevel" hidden></span>
       <span id="recTime" class="rec-time" hidden>0:00</span>
       <aihio-button id="cancel" variant="ghost" size="sm" hidden>Discard</aihio-button>
       <span id="languageSlot" class="language-slot"></span>
@@ -74,6 +85,7 @@
       <aihio-dropdown id="fragmentMenu" align="end" hidden>
         <aihio-button slot="trigger" variant="ghost" size="icon" aria-label="Fragment actions" title="Fragment actions"><i data-icon="more" class="icon"></i></aihio-button>
         <aihio-dropdown-item value="history"><i data-icon="history" class="icon"></i><span>History</span></aihio-dropdown-item>
+        <aihio-dropdown-item value="outline"><i data-icon="list" class="icon"></i><span>Heading outline</span></aihio-dropdown-item>
         <aihio-dropdown-item value="attach"><i data-icon="paperclip" class="icon"></i><span>Attach file…</span></aihio-dropdown-item>
         <aihio-dropdown-item value="copy"><i data-icon="copy" class="icon"></i><span>Copy link</span></aihio-dropdown-item>
         <aihio-dropdown-item value="archive"><i data-icon="archive" class="icon"></i><span id="archiveLabel">Archive</span></aihio-dropdown-item>
@@ -107,7 +119,7 @@
             <div id="docAttachmentsBody"></div>
           </section>
           <section id="docGraph" class="doc-graph" aria-labelledby="docGraphTitle" hidden>
-            <h2 id="docGraphTitle" class="section-label">Graph<small id="docGraphNote"></small></h2>
+            <h2 id="docGraphTitle" class="section-label">Links<small id="docGraphNote"></small></h2>
             <div id="docGraphBody"></div>
           </section>
         </article>
@@ -133,12 +145,52 @@
             </div>
             <aihio-button type="submit" size="lg">Search</aihio-button>
           </div>
+          <aihio-button type="button" id="pinSearch" class="pin-search" variant="ghost" size="sm" disabled>Pin search…</aihio-button>
           <div class="hints" id="hints"><span class="hints-label" id="hintsLabel">Filters</span></div>
         </form>
         <div id="results" class="view-out"></div>
       </section>
     </div>
   </template>
+
+  <aihio-dialog id="bulkDialog">
+    <aihio-dialog-header>
+      <aihio-dialog-title>Review bulk action</aihio-dialog-title>
+      <aihio-dialog-description id="bulkSummary">Only selected fragments are affected.</aihio-dialog-description>
+    </aihio-dialog-header>
+    <div id="bulkForm" class="bulk-fields">
+      <label>Action<select id="bulkAction" class="vs-select">
+        <option value="tag">Add tag</option><option value="status">Change status</option>
+        <option value="archive">Archive</option><option value="trash">Move to trash</option>
+      </select></label>
+      <label id="bulkTagLabel">Tag<input id="bulkTag" class="vs-input" maxlength="101" placeholder="e.g. follow-up" list="tagOptions"></label>
+      <label id="bulkStatusLabel" hidden>Status<select id="bulkStatus" class="vs-select"></select></label>
+    </div>
+    <ul id="bulkItems" class="bulk-items"></ul>
+    <p id="bulkFeedback" role="status"></p>
+    <aihio-dialog-footer>
+      <aihio-button variant="outline" commandfor="bulkDialog" command="--close">Close</aihio-button>
+      <aihio-button id="bulkApply" disabled>Apply</aihio-button>
+    </aihio-dialog-footer>
+  </aihio-dialog>
+
+  <aihio-dialog id="pinDialog">
+    <aihio-dialog-header>
+      <aihio-dialog-title id="pinHeading">Pin search</aihio-dialog-title>
+      <aihio-dialog-description>Reopen this search from the sidebar.</aihio-dialog-description>
+    </aihio-dialog-header>
+    <div class="pin-body">
+      <p><strong id="pinScope"></strong> · <code id="pinQuery"></code></p>
+      <label for="pinName">Name</label>
+      <input type="text" id="pinName" class="vs-input" maxlength="80" autocomplete="off">
+      <span id="pinError" role="alert"></span>
+    </div>
+    <aihio-dialog-footer>
+      <aihio-button id="pinRemove" variant="ghost" hidden>Remove pin</aihio-button>
+      <aihio-button variant="outline" commandfor="pinDialog" command="--close">Cancel</aihio-button>
+      <aihio-button id="pinSave">Save pin</aihio-button>
+    </aihio-dialog-footer>
+  </aihio-dialog>
 
   <aihio-dialog id="settings">
     <aihio-dialog-header>
@@ -159,6 +211,7 @@
       </section>
       <section aria-labelledby="dictationHeading">
         <h3 id="dictationHeading">Dictation</h3>
+        <label>Microphone <select id="micInput"></select></label>
         <p id="speechState" class="setting-state"></p>
         <div class="setting setting-stack">
           <div class="setting-text"><strong id="languagesLabel">Languages you dictate in</strong><span class="setting-sub">With more than one, pick the language next to Dictate. With none, it is detected.</span></div>
@@ -174,11 +227,11 @@
           </div>
         </div>
         <div class="setting">
-          <div class="setting-text"><strong>whisper-cli</strong><span id="binPath" class="path">From PATH</span></div>
-          <aihio-button id="clearBin" variant="ghost" size="sm">Use PATH</aihio-button>
+          <div class="setting-text"><strong>whisper-cli</strong><span id="binPath" class="path"></span></div>
+          <aihio-button id="clearBin" variant="ghost" size="sm">Use default</aihio-button>
           <aihio-button id="pickBin" variant="outline" size="sm">Choose…</aihio-button>
         </div>
-        <p class="setting-hint">Audio is transcribed on this computer by whisper.cpp and never uploaded. Install whisper.cpp for whisper-cli.</p>
+        <p class="setting-hint">Audio is transcribed on this computer and never uploaded. Choose or download a speech model to enable dictation.</p>
       </section>
       <section aria-labelledby="recallHeading">
         <h3 id="recallHeading">Recall</h3>

@@ -19,12 +19,15 @@ export function appSettings({ api, el, status, cleanError, speech, checkSpeech, 
       ? `System follows your Omarchy theme (${view.omarchy.name}${view.omarchy.opacity && view.omarchy.opacity !== 'opaque' ? `, ${view.omarchy.opacity}` : ''}).`
       : 'System follows your desktop’s light or dark setting.';
     $('modelPath').textContent = custom ? pending.whisperModel : 'None'; $('modelPath').title = custom ? pending.whisperModel : '';
-    $('binPath').textContent = pending.whisperBin || 'whisper-cli from PATH'; $('binPath').title = pending.whisperBin;
+    const cli = view.whisperDefault;
+    $('binPath').textContent = pending.whisperBin || (cli.source === 'package' ? 'Bundled with parc Capture'
+      : cli.source === 'environment' ? cli.command + ' (from PARC_WHISPER_BIN)' : 'whisper-cli from PATH');
+    $('binPath').title = pending.whisperBin || cli.command;
     $('clearBin').hidden = !pending.whisperBin;
     const where = speech().language && speech().language !== 'auto' ? ` in ${languageName(speech().language)}` : '';
     $('speechState').textContent = speech().ready ? speech().warning || `Ready to dictate${where}.` : speech().problem || 'Not set up.';
     $('speechState').dataset.tone = speech().ready && !speech().warning ? 'ok' : 'warn';
-    const asked = `Asked the desktop for ${view.quickCaptureShortcut}. Wayland desktops don’t say whether they agreed: if it does nothing, bind the command below instead.`;
+    const asked = `Asked the desktop for ${view.quickCaptureShortcut}. Try it with parc running. If it doesn’t open Quick Capture, bind the command below in your desktop’s shortcut settings.`;
     $('shortcutState').textContent = view.shortcut?.error || (view.shortcut?.asked ? asked : view.shortcut?.active ? `${view.quickCaptureShortcut} opens quick capture.` : 'Leave empty for none.');
     $('shortcutState').dataset.tone = view.shortcut?.error ? 'error' : view.shortcut?.asked ? 'warn' : '';
     $('captureCommand').textContent = view.captureCommand;
@@ -230,7 +233,15 @@ export function appSettings({ api, el, status, cleanError, speech, checkSpeech, 
   });
   async function openSettings() {
     const view = await api.settings();
-    pending = { whisperModel: view.whisperModel, whisperBin: view.whisperBin, speechLanguages: [...(view.speechLanguages || [])], theme: view.theme };
+    pending = { microphone: view.microphone || '', whisperModel: view.whisperModel, whisperBin: view.whisperBin, speechLanguages: [...(view.speechLanguages || [])], theme: view.theme };
+    const mic = $('micInput');
+    mic.replaceChildren(new Option('System default', ''));
+    let devices = [];
+    try { devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default'); } catch { /* no permission, default remains available */ }
+    devices.forEach((d, i) => mic.append(new Option(d.label || `Microphone ${i + 1}`, d.deviceId)));
+    if (pending.microphone && !devices.some(d => d.deviceId === pending.microphone)) mic.append(new Option('Saved microphone (not listed)', pending.microphone));
+    mic.value = pending.microphone;
+    mic.onchange = () => { pending.microphone = mic.value; };
     for (const radio of $('themeChoice').querySelectorAll('input')) radio.checked = radio.value === view.theme;
     $('shortcutInput').value = view.quickCaptureShortcut;
     modelMessage(''); meaningMessage('');

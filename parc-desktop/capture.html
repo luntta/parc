@@ -11,15 +11,30 @@
     <div class="quick-head">
       <label class="quick-pick"><span>Vault</span><select id="qVault"></select></label>
       <label class="quick-pick"><span>Type</span><select id="qType"></select></label>
+      <button type="button" class="prop-button" id="qRetry" hidden>Retry loading types</button>
     </div>
     <label class="sr" for="qTitle">Title</label>
     <input id="qTitle" class="quick-title" type="text" placeholder="Title (optional)" autocomplete="off">
     <label class="sr" for="qBody">Text</label>
-    <textarea id="qBody" class="quick-body" placeholder="Write it down. Markdown, #tags and [[links]] work as everywhere in parc."></textarea>
+    <textarea id="qBody" class="quick-body" aria-autocomplete="list" aria-controls="qSuggestions" placeholder="Write it down. Markdown, #tags and [[links]] work as everywhere in parc."></textarea>
+    <ul class="assist quick-suggestions" id="qSuggestions" role="listbox" aria-label="Capture suggestions" hidden></ul>
+    <aside id="qRelated" class="quick-related" aria-labelledby="qRelatedTitle" data-count="0">
+      <h2 class="section-label" id="qRelatedTitle">Related</h2>
+      <ul class="related-list"></ul>
+      <p class="related-empty" hidden></p>
+    </aside>
+    <div class="quick-fields" id="qFields">
+      <label class="quick-pick"><span>Tags</span><input id="qTags" placeholder="Space-separated" autocomplete="off"></label>
+      <label class="quick-pick" hidden><span>Due</span><input type="date" id="qDue"></label>
+      <label class="quick-pick" hidden><span>Priority</span><select id="qPriority"></select></label>
+    </div>
     <div class="quick-foot">
-      <p id="qStatus" class="quick-status" role="status"></p>
+      <aihio-button id="qRecord" type="button" variant="outline" size="sm" disabled><span id="qRecordLabel">Dictate</span></aihio-button>
+      <span id="micLevel" hidden></span>
+      <aihio-button id="qCancel" type="button" variant="ghost" size="sm" hidden>Discard recording</aihio-button>
       <span class="quick-keys"><kbd id="qSaveKey">Ctrl S</kbd> save · <kbd>Esc</kbd> close</span>
       <aihio-button id="qSave" type="submit" size="sm">Save</aihio-button>
+      <p id="qStatus" class="quick-status" role="status"></p>
     </div>
   </form>
 </body></html>

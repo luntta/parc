@@ -38,7 +38,8 @@ pub const DEFAULT_LIMIT: usize = 5;
 /// Most sources [`context`] returns.
 pub const MAX_LIMIT: usize = 20;
 
-/// How many candidates each signal ranks before the rankings are merged.
+/// At most this many new candidates per signal. A boundary tie can also
+/// corroborate candidates already nominated by another signal.
 const POOL: usize = 50;
 
 /// Words of the seed that go into the full-text query, in order of first use.
@@ -467,12 +468,25 @@ fn rank(
 
     let mut candidates: HashMap<String, Candidate> = HashMap::new();
     let mut fuse = |mut ranking: Vec<Ranked>| {
-        ranking.sort_by(|a, b| b.strength.total_cmp(&a.strength));
+        ranking.sort_by(|a, b| {
+            b.strength
+                .total_cmp(&a.strength)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         // Competition ranking: equals share the best rank of their group.
         let mut rank = 0;
         for (i, r) in ranking.iter().enumerate() {
             if i == 0 || r.strength < ranking[i - 1].strength {
                 rank = i + 1;
+            }
+            if rank > POOL {
+                break;
+            }
+            // For a tie crossing the pool boundary, admit the oldest IDs
+            // (our final tie-break), but don't deny the same rank to a
+            // candidate that another signal has already nominated.
+            if i >= POOL && !candidates.contains_key(&r.id) {
+                continue;
             }
             let c = candidates.entry(r.id.clone()).or_insert_with(|| Candidate {
                 id: r.id.clone(),
@@ -486,7 +500,6 @@ fn rank(
     fuse(by_words(conn, &filter, &probe.words)?);
     let (att_ranking, att_hits) = by_attachment_words(conn, &filter, &probe.words)?;
     fuse(att_ranking);
-    fuse(by_tags(conn, &filter, &probe.tags)?);
     fuse(by_links(
         conn,
         &filter,
@@ -517,6 +530,9 @@ fn rank(
             pending: (eligible as usize).saturating_sub(closeness.len()),
         });
     }
+    // A common tag can tie thousands of notes. Fuse it last so independent
+    // evidence can distinguish them without expanding the candidate pool.
+    fuse(by_tags(conn, &filter, &probe.tags)?);
 
     let mut found: Vec<Candidate> = candidates
         .into_values()
@@ -621,6 +637,11 @@ fn by_words(
             .into_iter()
             .filter(|w| seed_words.contains(w.as_str()))
             .collect();
+        // FTS folds diacritics (e.g. "säde" and "sade"), but word
+        // evidence and excerpt highlights require an actual shared word.
+        if shared.is_empty() {
+            continue;
+        }
         let reasons = Reasons {
             shared_words: shared.into_iter().collect(),
             ..Reasons::default()
@@ -786,7 +807,7 @@ fn by_tags(
         let (id, tag) = row?;
         shared.entry(id).or_default().push(tag);
     }
-    let mut ranked: Vec<Ranked> = shared
+    Ok(shared
         .into_iter()
         .map(|(id, shared_tags)| Ranked {
             strength: shared_tags
@@ -799,17 +820,7 @@ fn by_tags(
                 ..Reasons::default()
             },
         })
-        .collect();
-    ranked.sort_by(|a, b| {
-        b.strength
-            .total_cmp(&a.strength)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    // Keep whole ties: cutting one in two would rank by ID.
-    if let Some(edge) = ranked.get(POOL).map(|r| r.strength) {
-        ranked.retain(|r| r.strength > edge);
-    }
-    Ok(ranked)
+        .collect())
 }
 
 /// Fragments the seed links to or that link to it, all tied: a link is a
@@ -1449,6 +1460,52 @@ mod tests {
             linked: true,
             ..Reasons::default()
         }
+    }
+
+    #[test]
+    fn common_tag_ties_stay_bounded_and_other_evidence_can_break_them() {
+        let (_tmp, vault, mut w) = vault();
+        let mut ids: Vec<_> = (0..POOL + 2)
+            .map(|i| note(&mut w, &format!("Log {i}"), "", &["fieldwork"], &[]))
+            .collect();
+        ids.sort();
+        let last = ids.last().unwrap();
+        let conn = crate::index::open_index(&vault).unwrap();
+        let tagged_query = |text: String| RecallQuery {
+            seed: Seed::Draft {
+                text,
+                tags: vec!["fieldwork".into()],
+                id: None,
+            },
+            as_of: None,
+            limit: POOL + 2,
+        };
+        let tagged = recall(&conn, &tagged_query(String::new()), None).unwrap();
+        assert!(tagged.iter().map(|c| &c.id).eq(&ids[..POOL]));
+        // The linked note is outside the ID cut, but earns the same tag rank.
+        let linked = recall(&conn, &tagged_query(format!("[[{last}]]")), None).unwrap();
+        assert_eq!(linked[0].id, *last);
+        assert!(linked[0].reasons.linked);
+        assert_eq!(linked[0].reasons.shared_tags, ["fieldwork"]);
+    }
+
+    #[test]
+    fn folded_fts_hit_does_not_earn_an_exact_word_rank() {
+        let (_tmp, vault, mut w) = vault();
+        note(&mut w, "Säde", "", &[], &[]);
+        let rain = note(&mut w, "Sade", "", &[], &[]);
+        let conn = crate::index::open_index(&vault).unwrap();
+        let hits = by_words(
+            &conn,
+            &Eligible {
+                exclude: None,
+                as_of: None,
+            },
+            &["sade".into()],
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, rain);
     }
 
     #[test]

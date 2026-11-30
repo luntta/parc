@@ -284,3 +284,119 @@ test('analyze reads attachment via read-only read_attachment and returns sanitiz
   assert.equal((await store.list()).length, 2);
   assert.deepEqual((await store.get(src.id)).tags, ['existing']);
 });
+
+test('review is turn-local; cancel, stale evidence and repeated acceptance; portable after reindex', async t => {
+  const { fake, auth, bot, launch, vault, store, dir } = await setup(t);
+  const note = await store.save({ title: 'Route cards', body: 'People asked in private.' });
+  const other = path.join(dir, 'second', '.parc'); await archive(other).init();
+  const vaults = [{ path: vault, name: 'One' }, { path: other, name: 'Two' }];
+  await auth.signIn();
+  const answer = `It helped: “asked in private” [[${note.id}]].`;
+  const turn = async (id, pins, text = answer) => {
+    fake.respond.push(() => [completed([message(text)])]);
+    await bot.ask(id, { text: 'Private chat question', vaults, pins }, () => {});
+  };
+  const pin = { vault, id: note.id, revision: note.revision };
+  await turn('first', [pin, pin]);
+  assert.equal(fake.seen.responses.at(-1).input[0].content[0].text.match(/"revision":/g).length, 1);
+  const baseline = (await store.list()).length;
+  const reopened = launch();
+  const preview = await reopened.review('first', 0, vault);
+  assert.deepEqual(preview.problems, []);
+  assert.match(preview.body, /## Sources/);
+  assert.ok((await reopened.review('first', 0, other)).problems[0].includes('another vault'));
+  assert.equal((await store.list()).length, baseline, 'dismiss preview without writing');
+  const accept = () => reopened.accept('first', 0, vault, null, (v, f) => { assert.equal(v, vault); return store.save(f); });
+  const [a, b] = await Promise.allSettled([accept(), accept()]);
+  assert.equal(a.status, 'fulfilled'); assert.equal(b.status, 'rejected');
+  assert.deepEqual(await accept(), a.value);
+  assert.equal((await store.list()).length, baseline + 1);
+  await turn('first', [], answer); // heard in history, not evidence in this turn
+  assert.match((await bot.review('first', 1, vault)).problems.join(), /not shared in this turn/);
+  await turn('bad-quote', [pin], answer.replace('asked in private', 'invented words'));
+  assert.match((await bot.review('bad-quote', 0, vault)).problems.join(), /not verified/);
+  await turn('stale', [pin]);
+  assert.deepEqual((await bot.review('stale', 0, vault)).problems, []);
+  const changed = await store.save({ ...note, body: 'Different evidence.' });
+  await assert.rejects(bot.accept('stale', 0, vault, null, () => assert.fail('stale write')), /changed/);
+  const requests = fake.seen.responses.length;
+  await assert.rejects(bot.ask('new', { text: 'Changed pin', vaults, pins: [pin] }, () => {}), /changed or was deleted/);
+  assert.equal(fake.seen.responses.length, requests, 'stale pins send no question');
+  await store.remove(note.id, changed.revision);
+  assert.match((await bot.review('stale', 0, vault)).problems.join(), /deleted/);
+  await store.untrash(note.id);
+  store.close();
+  const cli = (...args) => require('node:child_process').execFileSync(binary('parc'), ['--vault', vault, ...args], { encoding: 'utf8' });
+  cli('reindex');
+  const local = JSON.parse(cli('show', a.value.id, '--json')), rpc = archive(vault);
+  const saved = await rpc.get(a.value.id); rpc.close();
+  for (const result of [local, saved]) {
+    assert.deepEqual(result.links, [note.id]);
+    assert.equal(result.body.trim(), preview.body);
+    assert.doesNotMatch(result.body, /Private chat question|open_fragment|function_call|\/tmp\//);
+  }
+});
+
+test('ChatGPT prunes outbound results without mutating history, call pairs or scope', async t => {
+  const { fake, auth, bot, launch, vault, store } = await setup(t); await auth.signIn();
+  const vaults = [{ path: vault, name: 'One' }], sources = [];
+  for (let i = 0; i < 4; ++i) sources.push(await store.save({ title: 'Result ' + i, body: 'Shown passage.\n' + 'z'.repeat(45000) }));
+  fake.respond.push(() => [completed(sources.map((s, i) => ({ type: 'function_call', call_id: 'get' + i, name: 'get_fragment', arguments: JSON.stringify({ id: s.id }) })))],
+    req => { const outputs = req.input.filter(i => i.type === 'function_call_output');
+      assert.equal(outputs.length, 4); assert.ok(outputs.reduce((n, o) => n + o.output.length, 0) <= 60000);
+      const id = outputs.find(o => o.output).output.match(/Fragment ([A-Z0-9]+)/)[1];
+      return [completed([message(`“Shown passage.” [[${id}]].`)])]; });
+  await bot.ask('bulk', { text: 'Read them.', vaults }, () => {});
+  const old = await bot.chat('bulk'), again = launch();
+  fake.respond.push(req => { assert.ok(req.input.filter(i => i.type === 'function_call_output').reduce((n, o) => n + o.output.length, 0) <= 60000);
+    return [completed([message('Still here.')])]; });
+  await again.ask('bulk', { text: 'And now?', vaults }, () => {});
+  assert.deepEqual((await again.chat('bulk')).turns.slice(0, 2), old.turns);
+  assert.deepEqual((await again.review('bulk', 0, vault)).problems, []);
+  await assert.rejects(again.ask('bulk', { text: 'And there?', vaults: [] }, () => {}), /scope/);
+});
+
+test('connection proposal: explicitly shared draft and selected revisions; insufficient or changed evidence cannot be accepted', async t => {
+  const { fake, auth, bot, vault, store } = await setup(t); await auth.signIn();
+  const seed = await store.save({ title: 'Private questions', body: 'Anonymous slips helped.' });
+  const source = await store.save({ title: 'Ferry desk', body: 'Route cards helped visitors ask privately.' });
+  const vaults = [{ path: vault, name: 'Only' }], pins = [seed, source].map(n => ({ vault, id: n.id, revision: n.revision }));
+  for (const [id, answer] of [['supported', `Both let people ask privately. [[${seed.id}]] [[${source.id}]]`], ['none', 'Insufficient evidence.']]) {
+    fake.respond.push(req => { assert.ok(req.input.some(i => i.content?.[0]?.text.includes('Unsaved draft: Try question slips.')));
+      return [completed([message(answer)])]; });
+    await bot.ask(id, { text: 'Unsaved draft: Try question slips.', connection: true, vaults, pins }, () => {});
+  }
+  assert.deepEqual((await bot.review('supported', 0, vault)).problems, []);
+  assert.match((await bot.review('none', 0, vault)).problems.join(), /Insufficient evidence/);
+  assert.equal((await store.list()).length, 2, 'neither generation nor preview creates a fragment');
+  await store.save({ ...source, body: 'No source for that claim.' });
+  await assert.rejects(bot.accept('supported', 0, vault, null, () => assert.fail()), /changed/);
+});
+
+test('attachment citation can only verify a quoted passage on the page shared', async t => {
+  const { fake, auth, bot, vault, store, dir } = await setup(t); await auth.signIn();
+  const source = await store.save({ type: 'source', title: 'Report', body: '' }), file = path.join(dir, 'report.txt');
+  await fs.writeFile(file, 'The first bank of lights was switched off.');
+  await store.attach(source.id, file);
+  const call = { type: 'function_call', call_id: 'doc', name: 'read_attachment', arguments: JSON.stringify({ id: source.id, filename: 'report.txt', from: 1, to: 1 }) };
+  const vaults = [{ path: vault, name: 'Test' }], readPage = (_, id, filename, part) => store.attachmentText(id, filename, { from: part, to: part });
+  fake.respond.push(() => [completed([call])], () => [completed([message(`“first bank of lights” [[${source.id}]].`)])]);
+  await bot.ask('doc', { text: 'What changed?', vaults }, () => {});
+  const good = await bot.review('doc', 0, vault, readPage);
+  assert.deepEqual(good.problems, []); assert.equal(good.sources[0].filename, 'report.txt');
+  assert.match(good.body, /report.txt/);
+  const changed = await bot.review('doc', 0, vault, async () => ({ unit: 'section', parts: [{ part: 1, text: 'not what was shared' }] }));
+  assert.match(changed.problems.join(), /not verified/);
+});
+
+test('unacknowledged create is recovered after restart, never replayed with a fresh fragment ID', async t => {
+  const { fake, auth, bot, launch, vault, store } = await setup(t); await auth.signIn();
+  fake.respond.push(() => [completed([message('An answer without references.')])]);
+  await bot.ask('receipt', { text: 'Question', vaults: [{ path: vault, name: 'Only' }] }, () => {});
+  let written;
+  await assert.rejects(bot.accept('receipt', 0, vault, null, async (_, params) => {
+    written = await store.save(params); assert.equal(written.id, params.reviewedId); throw new Error('Acknowledgment lost');
+  }), /Acknowledgment lost/);
+  const again = launch(), got = await again.accept('receipt', 0, vault, null, () => assert.fail('already present'));
+  assert.equal(got.id, written.id); assert.equal((await store.list()).length, 1);
+});

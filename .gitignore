@@ -13,3 +13,10 @@ docs/_site/
 # Parc vault (personal scratchpad, not shared)
 .parc/
 .parc/inbox/
+/parc-desktop/native/parc-speech-worker
+
+# Local makepkg build and installable package
+/pkg/linux/arch/src/
+/pkg/linux/arch/pkg/
+/pkg/linux/arch/*.pkg.tar.*
+/pkg/linux/arch/whisper.cpp-*.tar.gz

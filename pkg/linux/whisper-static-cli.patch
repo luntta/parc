@@ -1,0 +1,5 @@
+--- a/examples/cli/cli.cpp
++++ b/examples/cli/cli.cpp
+@@ -1065 +1065 @@
+-    ggml_backend_load_all();
++    // parc ships the linked CPU backend; never discover plugins in the working directory.

@@ -68,3 +68,12 @@ pub(crate) fn backlinks_on(
 
     Ok(Value::Array(items))
 }
+
+pub fn context(vault: &Path, params: Value) -> Result<Value, RpcError> {
+    let p: BacklinksParams = extract_params(params)?;
+    let id = parc_core::fragment::resolve_id(vault, &p.id).map_err(map_parc_error)?;
+    let conn = index::open_index(vault).map_err(map_parc_error)?;
+    Ok(serde_json::json!(
+        index::link_context(&conn, &id).map_err(map_parc_error)?
+    ))
+}

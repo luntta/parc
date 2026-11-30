@@ -28,10 +28,15 @@ const argAfter = flag => { const args = lastArgs(); return args[args.indexOf(fla
 const second = path.join(dir, 'Research', '.parc');
 fs.writeFileSync(path.join(dir, 'vaults.json'), JSON.stringify([second]));
 const backend = require('../backend.cjs'), { archive } = backend;
-let unavailable = false;
+let unavailable = false, holdQuickReply;
 backend.archive = (...args) => {
-  const db = archive(...args), list = db.list;
+  const db = archive(...args), list = db.list, recall = db.recall;
   db.list = (...params) => unavailable ? Promise.reject(new Error('Simulated temporary vault failure')) : list(...params);
+  db.recall = async params => {
+    const reply = await recall(params);
+    if (params.limit === 2 && holdQuickReply) await holdQuickReply(args[0]);
+    return reply;
+  };
   return db;
 };
 // Native dialogs would block the run: each one must be expected, with the button index to press.
@@ -47,7 +52,9 @@ const { fakeGitHub, fakeSdk } = require('./fake-copilot.cjs');
 const copilotSdk = fakeSdk(), sdkPath = require.resolve('@microsoft/copilot-sdk');
 require.cache[sdkPath] = { id: sdkPath, filename: sdkPath, loaded: true, exports: copilotSdk.module };
 const githubPages = [];
-require('electron').shell.openExternal = url => url.includes('/login/device') ? (githubPages.push(url), Promise.resolve()) : browser(url);
+const openedLinks = [];
+require('electron').shell.openExternal = url => url === 'https://example.test/guide' ? (openedLinks.push(url), Promise.resolve())
+  : url.includes('/login/device') ? (githubPages.push(url), Promise.resolve()) : browser(url);
 // Copies land here, not on the desktop's clipboard.
 let copied = '';
 require('electron').clipboard.writeText = text => { copied = text; };
@@ -73,6 +80,8 @@ async function check() {
   // build on each other (later ones use what earlier ones saved), so the run stops at its first failure.
   const section = name => { const now = Date.now(); if (sections.at(-1)) sections.at(-1).ms = now - sections.at(-1).start; sections.push({ name, start: now }); };
   const press = (keyCode, modifiers) => { for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode, modifiers }); };
+  const modKey = process.platform === 'darwin' ? 'meta' : 'control';
+  const zoomIs = factor => eventually(() => Math.abs(win.webContents.zoomFactor - factor) < 0.001);
   await until(`document.querySelector("#empty")?.textContent.startsWith("No fragments yet") && ${idle}`);
   section('Page security: a fresh style nonce');
   // The page's style nonce is a fresh one, not the one index.html names: a <style> carrying that one isn't applied,
@@ -200,6 +209,19 @@ async function check() {
   section('Fragment and vault graphs');
   // The saved fragment's own Graph section, then the whole scope as a graph.
   await until('document.querySelector("[data-current] .doc-graph:not([hidden]) .node:not(.center)")?.textContent.includes("Old observation")');
+  const direction = side => `document.querySelector("[data-current] [data-direction=${side}] .link-neighbor")`;
+  await js(`${direction('outgoing')}.click()`);
+  await until(`${direction('backlinks')}?.querySelector('small')?.textContent.includes('and connection to') && ${idle}`);
+  assert.equal(await js(direction('outgoing')), null);
+  await js('document.querySelector("[data-current] .cm-content").focus()');
+  await win.webContents.insertText('Unsaved backlink navigation');
+  await js(`${direction('backlinks')}.click()`);
+  await until(`${direction('outgoing')}?.textContent === 'Old observation' && ${idle}`);
+  await js(`${direction('outgoing')}.click()`);
+  await until(`document.querySelector("[data-current] .cm-content")?.textContent.includes("Unsaved backlink navigation") && ${idle}`);
+  answers.push(1); // discard only this smoke-test edit
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true }))');
+  await until(`!document.querySelector(".tab[aria-label='Old observation, unsaved']") && ${idle}`);
   await js('document.querySelector("[data-view=graph]").click()');
   await until('[...document.querySelectorAll("[data-current] .view-out .vg-node")].some(n => n.getAttribute("aria-label").startsWith("Old observation"))');
   assert.equal(await js('document.querySelectorAll("[data-current] .view-out .vg-edges line").length'), 1);
@@ -232,6 +254,22 @@ async function check() {
   await until('document.querySelector(".palette-none")?.textContent.startsWith("No fragment contains")');
   await paletteKey('Escape');
   await until('document.querySelector(".palette").hidden');
+  section('Workspace zoom from the focused editor and Go to…');
+  const focusedEditor = 'document.activeElement === document.querySelector("[data-current] .cm-content")';
+  await js('document.querySelector("[data-current] .cm-content").focus()');
+  const editorText = await js('document.activeElement.textContent');
+  press('=', [modKey]); await zoomIs(1.2);
+  press('=', [modKey, 'shift']); await zoomIs(1.44);
+  press('-', [modKey]); await zoomIs(1.2);
+  press('0', [modKey]); await zoomIs(1);
+  assert.equal(await js(focusedEditor), true);
+  assert.equal(await js('document.activeElement.textContent'), editorText);
+  for (const [command, factor] of [['Zoom out of workspace', 1 / 1.2], ['Zoom in on workspace', 1], ['Zoom in on workspace', 1.2], ['Reset workspace zoom to 100%', 1]]) {
+    await goTo('>' + command);
+    assert.equal(await js('document.querySelector(".palette-item[aria-selected=true] .palette-label")?.textContent'), command);
+    await paletteKey('Enter'); await zoomIs(factor);
+    assert.equal(await js(focusedEditor), true);
+  }
   section('Sidebar filter, grouping and order');
   // The sidebar filters by words, by the search language, and to open work.
   const filter = async text => { await js(`{ const f = document.querySelector("#filter"); f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event("input", { bubbles: true })); }`); await delay(400); };
@@ -363,15 +401,40 @@ async function check() {
   await js('{ const q = document.querySelector("[data-current] .query"); q.value = "ferry office"; q.dispatchEvent(new Event("input", { bubbles: true })); }');
   await until('document.querySelector("[data-current] .view-out .row-title")?.textContent === "Call the ferry office"');
   section('Quick capture window');
-  // The quick capture window saves a typed fragment and closes.
+  await js('window.parc.zoomWorkspace("in")');
+  // The capture's own renderer uses the fake microphone and local recognizer, not the workspace editor.
   await js('document.querySelector("#quickCapture").click()');
   let quick; await eventually(async () => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
   await eventually(() => quick.webContents.executeJavaScript('document.querySelector("#qType")?.options.length > 1'));
-  await quick.webContents.executeJavaScript('document.querySelector("#qVault").value = document.querySelector("#qVault").options[0].value; document.querySelector("#qType").value = "idea"; document.querySelector("#qBody").value = "Ferry timetable as a widget"; document.querySelector("#qBody").dispatchEvent(new Event("input"))');
-  await quick.webContents.executeJavaScript('document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }))');
+  const qjs = code => quick.webContents.executeJavaScript(code, true);
+  const quntil = code => eventually(() => qjs(code));
+  assert.equal(quick.webContents.zoomFactor, 1, 'Quick Capture did not inherit workspace zoom');
+  await assert.rejects(qjs('window.parc.zoomWorkspace("out")'), /Workspace window required/);
+  await zoomIs(1.2); await js('window.parc.zoomWorkspace("reset")');
+  await qjs('document.querySelector("#qVault").value = document.querySelector("#qVault").options[0].value; document.querySelector("#qType").value = "idea"; document.querySelector("#qTitle").value = "Ferry timetable as a widget"; const body = document.querySelector("#qBody"); body.value = "Keep old."; body.setSelectionRange(5,8); body.dispatchEvent(new Event("input"))');
+  const record = 'document.querySelector("#qRecord button").click()', recording = '!document.querySelector("#qCancel").hidden';
+  const modelPath = process.env.PARC_WHISPER_MODEL;
+  try {
+    process.env.PARC_WHISPER_MODEL = path.join(dir, 'missing-model');
+    await qjs(record);
+    await quntil('document.querySelector("#qStatus").textContent.includes("speech model") && !body.readOnly');
+    assert.equal(await qjs('body.value'), 'Keep old.');
+  } finally { process.env.PARC_WHISPER_MODEL = modelPath; }
+  await qjs(record); await quntil(recording);
+  await qjs(saveKey); // a shortcut during recording must not save and close
+  await qjs('body.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}))');
+  await quntil('document.querySelector("#qStatus").textContent.includes("discarded") && !body.readOnly');
+  assert.equal(await qjs('body.value'), 'Keep old.');
+  await qjs(record); await quntil(recording); await delay(1100); await qjs(record);
+  await quntil('body.value === "Keep Synthetic transcript." && !body.readOnly');
+  await quntil('[...document.querySelectorAll("#qRelated .rel-title")].some(t => t.textContent === "Ferry desk")');
+  assert.equal(await qjs('document.activeElement === body'), true);
+  assert.ok(!(await prototype.list()).some(r => r.title === 'Ferry timetable as a widget'));
+  await qjs(saveKey);
   await eventually(async () => quick.isDestroyed());
   const idea = (await prototype.list()).find(r => r.title === 'Ferry timetable as a widget');
   assert.equal(idea?.type, 'idea');
+  assert.equal((await prototype.get(idea.id)).body.trim(), 'Keep Synthetic transcript.');
   const reopenQuick = async () => {
     await js('document.querySelector("#quickCapture").click()');
     await eventually(() => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
@@ -382,15 +445,95 @@ async function check() {
   answers.push(1); // Don’t save
   await quick.webContents.executeJavaScript('const q = document.querySelector("#qBody"); q.value = "discard this"; q.dispatchEvent(new Event("input")); q.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
   await eventually(() => quick.isDestroyed());
-  await reopenQuick(); quick.close(); // the discarded capture must not be restored either
+  await reopenQuick(); // the discarded capture must not be restored either
+  section('Quick capture Related: restore, switch vaults, link, save without waiting');
+  const setQBody = text => qjs(`{ const b = document.querySelector('#qBody'); b.value = ${JSON.stringify(text)}; b.dispatchEvent(new Event('input')); }`);
+  const qTitles = '[...document.querySelectorAll("#qRelated .rel-title")].map(t => t.textContent)';
+  const switchQuick = vault => qjs(`{ const v = document.querySelector('#qVault'); v.value = ${JSON.stringify(vault)}; v.dispatchEvent(new Event('change')); }`);
+  await switchQuick(path.join(dir, 'prototype', '.parc'));
+  await setQBody('synthetic transcript');
+  quick.close(); await eventually(() => quick.isDestroyed());
+  await js('document.querySelector("#quickCapture").click()');
+  await eventually(async () => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
+  await quntil(`${qTitles}.includes("Ferry desk")`);
+  const delayedReply = vault => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => {
+      holdQuickReply = p => { if (p === vault) { holdQuickReply = null; resolve(); return gate; } };
+    });
+    return { started, release };
+  };
+  const late = delayedReply(path.join(dir, 'prototype', '.parc'));
+  await setQBody('synthetic transcript; people asked privately');
+  await late.started;
+  await switchQuick(second);
+  assert.ok(!(await qjs(qTitles)).includes('Ferry desk'));
+  await quntil(`${qTitles}.includes("Old observation")`);
+  late.release(); await delay(200);
+  assert.ok(!(await qjs(qTitles)).includes('Ferry desk'));
+  const match = '[...document.querySelectorAll("#qRelated .rel-item")].find(i => i.querySelector(".rel-title").textContent === "Old observation")';
+  assert.match(await qjs(`${match}.querySelector('.rel-why').textContent`), /Shares/);
+  await qjs(`${match}.querySelector('.rel-head').click()`);
+  await quntil(`${match}.querySelector('.rel-body')?.textContent.includes("People asked privately.")`);
+  await qjs(`${match}.querySelector('.rel-actions button').click()`);
+  assert.ok(await qjs(`document.querySelector('#qBody').value.includes('[[${old.id}]]')`));
+  const slow = delayedReply(second);
+  await qjs('document.querySelector("#qTitle").value = "Reference from Quick Capture"; document.querySelector("#qTitle").dispatchEvent(new Event("input"))');
+  await slow.started;
+  try { await qjs(saveKey); await eventually(() => quick.isDestroyed()); }
+  finally { slow.release(); }
+  const linkedCapture = (await other.list()).find(r => r.title === 'Reference from Quick Capture');
+  assert.ok((await other.get(linkedCapture.id)).body.includes(`[[${old.id}]]`));
+  section('Quick capture helpers and schema fields');
+  await reopenQuick();
+  await switchQuick(path.join(dir, 'prototype', '.parc'));
+  const qfield = (id, value, event = 'input') => qjs(`{ const f = document.getElementById(${JSON.stringify(id)}); f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event(${JSON.stringify(event)}, { bubbles:true })); }`);
+  const qkey = key => qjs(`document.querySelector('#qBody').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true }))`);
+  const options = 'document.querySelector("#qSuggestions")';
+  await quntil('!document.querySelector("#qType").disabled');
+  await qjs('document.querySelector("#qBody").focus()'); await setQBody('Choose #fer');
+  await quntil(`!${options}.hidden && ${options}.textContent.includes("#ferry")`);
+  await qkey('Tab'); assert.equal(await qjs('document.querySelector("#qBody").value'), 'Choose #ferry');
+  await setQBody('Choose #ferry [[Ferry desk');
+  await quntil(`!${options}.hidden && ${options}.firstChild.textContent.includes("Ferry desk")`);
+  await qkey('Enter'); assert.equal(await qjs('document.querySelector("#qBody").value'), `Choose #ferry [[${ferry.id}]]`);
+  await setQBody('[[Old obs'); await switchQuick(second);
+  await quntil('!document.querySelector("#qType").disabled');
+  await qjs('document.querySelector("#qBody").focus()');
+  await setQBody('[[Ferry desk'); await delay(200); assert.ok(await qjs(`${options}.hidden`));
+  await setQBody('[[Old obs'); await quntil(`!${options}.hidden`);
+  await qkey('Escape'); assert.ok(await qjs(`${options}.hidden`)); // dismiss suggestions, not the draft
+  await setQBody('See [[Old obs'); await quntil(`!${options}.hidden`); await qkey('Tab');
+  await qfield('qType', 'todo', 'change');
+  await qfield('qPriority', 'high'); await qfield('qDue', '2027-01-15'); await qfield('qTags', 'Inbox #follow-up inbox');
+  await qfield('qType', 'note', 'change');
+  assert.ok(await qjs('document.querySelector("#qPriority").parentElement.hidden && document.querySelector("#qDue").parentElement.hidden'));
+  await qfield('qType', 'todo', 'change');
+  assert.equal(await qjs('document.querySelector("#qPriority").value + document.querySelector("#qDue").value'), '');
+  await qfield('qPriority', 'high'); await qfield('qDue', '2027-01-15');
+  await qfield('qTitle', 'Call about observation');
+  quick.close(); await eventually(() => quick.isDestroyed());
+  await js('document.querySelector("#quickCapture").click()');
+  await eventually(async () => !!(quick = BrowserWindow.getAllWindows().find(w => w !== win)));
+  await quntil('document.querySelector("#qPriority")?.value === "high"');
+  assert.deepEqual(await qjs('["qVault","qType","qTags","qDue"].map(id => document.getElementById(id).value)'), [second,'todo','inbox follow-up','2027-01-15']);
+  await qjs(saveKey); await eventually(() => quick.isDestroyed());
+  const captured = await other.get((await other.list()).find(r => r.title === 'Call about observation').id);
+  assert.equal(captured.due, '2027-01-15'); assert.equal(captured.priority, 'high');
+  assert.deepEqual(captured.tags.sort(), ['follow-up','inbox']); assert.ok(captured.body.includes(`[[${old.id}]]`));
   section('Settings: theme, meaning model, capture command, dictation');
   // Settings: a theme shows as soon as it is picked; Cancel puts the saved one back.
   await js('document.querySelector("[data-view=capture]").click()'); await until(idle);
+  await js(`Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', { configurable: true, value: async () => [{ kind: 'audioinput', deviceId: 'test-input', label: '' }] })`);
   const dark = 'matchMedia("(prefers-color-scheme: dark)").matches';
   const systemDark = await js(dark);
   await js('document.querySelector("#openSettings").click()');
   await until('document.querySelectorAll("#modelList li").length === 5');
   assert.equal(await js('document.querySelector("#themeChoice input:checked")?.value'), 'system');
+  assert.equal(await js('document.querySelector("#micInput option:last-child").textContent'), 'Microphone 1');
+  const selectMic = 'document.querySelector("#micInput").value = "test-input"; document.querySelector("#micInput").dispatchEvent(new Event("change"))';
+  await js(selectMic); // Cancel below must not persist this choice.
   // Recall's meaning model is offered for download, named by parc-server, until it is there.
   await until('document.querySelector("#meaningList li [variant=outline]")?.textContent === "Download"');
   assert.equal(await js('document.querySelector("#meaningState").textContent'), 'Related finds notes by shared words, tags and links.');
@@ -407,6 +550,8 @@ async function check() {
   await js('document.querySelector("#openSettings").click()');
   await until('document.querySelectorAll("#modelList li").length === 5');
   await js('document.querySelector("#themeChoice input[value=dark]").click()');
+  assert.equal(await js('document.querySelector("#micInput").value'), '');
+  await js(selectMic);
   const recommended = 'document.querySelector("#modelList aihio-badge")?.closest("li").dataset.id';
   assert.equal(await js(recommended), 'small.en');
   assert.equal(await js('[...document.querySelectorAll("#modelList li")].every(li => li.querySelector("aihio-button")?.textContent === "Download")'), true);
@@ -428,6 +573,8 @@ async function check() {
   await until('document.querySelector("#languageSlot .language-code")?.textContent === "EN"');
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
   assert.deepEqual(saved.speechLanguages, ['fi', 'en']);
+  assert.equal(saved.microphone, 'test-input');
+  await js('delete navigator.mediaDevices.enumerateDevices');
   assert.equal(saved.theme, 'dark');
   assert.equal(await js(dark), true);
   section('Vault settings');
@@ -579,6 +726,89 @@ async function check() {
   await tabsAre([['~Pulse', 'Settle the invoice'], ['Old observation', 'Call the ferry office']]);
   assert.equal(await js('document.querySelector(".pane[data-active]") === document.querySelectorAll(".pane")[0]'), true);
   assert.equal(await js('document.querySelectorAll(".pane")[1].querySelector(".scroll:not([hidden]) .cm-content").textContent.includes("Unsent in a split.")'), true);
+  section('Find and replace in one split editor');
+  await js('document.querySelector("[data-view=capture]").click()');
+  await until('!!document.querySelector("[data-current] .cm-content")');
+  const activeBody = 'document.querySelector("[data-current] .cm-content")';
+  const otherBody = 'document.querySelectorAll(".pane")[1].querySelector(".scroll:not([hidden]) .cm-content")';
+  const otherBefore = await js(`${otherBody}.textContent`);
+  await js(`${activeBody}.focus()`); await win.webContents.insertText('moss moss moss');
+  press(process.platform === 'darwin' ? 'F' : 'H', process.platform === 'darwin' ? ['meta','alt'] : ['control']);
+  const fp = 'document.querySelector("[data-current] .doc-find")';
+  const currentMark = '[...document.querySelectorAll("[data-current] .cm-searchMatch")].findIndex(m => m.classList.contains("cm-searchMatch-selected"))';
+  await until(`${fp}?.querySelector('[main-field]') === document.activeElement`);
+  const term = (label, value) => js(`{ const f = ${fp}.querySelector('input[aria-label="${label}"]'); f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event('input')); }`);
+  const panelButton = name => js(`[...${fp}.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(name)}).click()`);
+  await term('Find in document', 'absent'); await until(`${fp}.textContent.includes("No matches")`);
+  await term('Find in document', 'moss'); await until(`${fp}.textContent.includes("3 matches")`);
+  await panelButton('Next'); await until(`${currentMark} === 0`);
+  await panelButton('Next'); await until(`${currentMark} === 1`);
+  await panelButton('Previous'); await until(`${currentMark} === 0`);
+  await term('Replace with', 'fern'); await panelButton('Replace');
+  await until(`${activeBody}.textContent.includes('fern moss moss')`);
+  await panelButton('Replace all'); await until(`${activeBody}.textContent.includes('fern fern fern')`);
+  await js(`${fp}.querySelector('input').focus()`); press('Escape');
+  await until(`!${fp} && document.activeElement === ${activeBody}`);
+  press('Z', ['control']); await until(`${activeBody}.textContent.includes('fern moss moss')`);
+  assert.equal(await js(`${otherBody}.textContent`), otherBefore);
+  section('Editor links, tags and explicit target creation');
+  await js(`{ const v = document.querySelector('#destination'); v.value = ${JSON.stringify(path.join(dir, 'prototype', '.parc'))}; v.dispatchEvent(new Event('change')); }`);
+  await js(`${activeBody}.focus()`); press('End', ['control']);
+  await win.webContents.insertText('\n[Guide](https://example.test/guide) [Local](file:///not-a-web-link)\nChoose #fer');
+  await until('document.querySelector(".cm-linkoption")?.textContent.includes("#ferry")');
+  await delay(120); press('Tab');
+  await until(`${activeBody}.textContent.includes('Choose #ferry')`);
+  const guide = 'document.querySelector("[data-current] a[data-parc-url]")';
+  assert.equal(await js(`${guide}?.textContent`), 'Guide');
+  assert.equal(await js('document.querySelectorAll("[data-current] a[data-parc-url]").length'), 1);
+  assert.equal(openedLinks.length, 0);
+  await js(`${guide}.click()`); await eventually(() => openedLinks.length === 1);
+  await assert.rejects(js('window.parc.openExternal("file:///not-a-web-link")'), /Only web and email/);
+  await js(`${activeBody}.focus()`); press('End', ['control']); await delay(150);
+  await win.webContents.insertText(' [['); await delay(120); press('Space', ['control']);
+  await until('!!document.querySelector(".cm-linkoption")');
+  await win.webContents.insertText('Harbour sketch');
+  const createOption = 'document.querySelector(".cm-linkoption")?.textContent.includes("Create “Harbour sketch”")';
+  await until(createOption);
+  answers.push(0); await delay(120); press('Return'); await eventually(() => !answers.length);
+  assert.ok(!(await prototype.list()).some(r => r.title === 'Harbour sketch'));
+  await until(`${activeBody}.textContent.includes('[[Harbour sketch')`);
+  press('Space', ['control']); await until(createOption);
+  answers.push(1); await delay(120); press('Return');
+  await until(`[...${activeBody}.querySelectorAll('.md-wiki, .md-wikihint')].some(el => el.textContent.includes('Harbour sketch'))`);
+  const createdTarget = (await prototype.list()).find(r => r.title === 'Harbour sketch');
+  assert.ok(createdTarget);
+  await until(`(async () => (await Promise.all((await window.parc.recoverableDrafts()).map(id => window.parc.loadDraft(id)))).some(d => d?.body.includes('Choose #ferry [[${createdTarget.id}]]')))()`);
+  assert.ok(!(await other.list()).some(r => r.title === 'Harbour sketch'));
+  assert.equal(await js(`${otherBody}.textContent`), otherBefore);
+  section('Markdown shortcuts, GFM tables and heading navigation');
+  const hasDraftText = text => `(async () => (await Promise.all((await window.parc.recoverableDrafts()).map(id => window.parc.loadDraft(id)))).some(d => d?.body.includes(${JSON.stringify(text)})))()`;
+  await js(`${activeBody}.focus()`); press('A', [modKey]); await delay(80);
+  await win.webContents.insertText('# Overview\n\n```md\n# Example only\n```\n\n## Tasks\n\n| Left | Right |\n| --- | --- |\n| a | b |\n\n- parent\n- child');
+  await until(`!!${activeBody}.querySelector('.md-tableheader') && !!${activeBody}.querySelector('.md-tablerow')`);
+  press('Tab'); await until(hasDraftText('- parent\n  - child'));
+  press('Tab', ['shift']); await until(hasDraftText('- parent\n- child'));
+  press('L', [modKey]); await until(hasDraftText('- [ ] child'));
+  press('L', [modKey]); await until(hasDraftText('- [x] child'));
+  press('Z', [modKey]); await until(hasDraftText('- [ ] child'));
+  // Select the last word; bold is a single draft transaction and Undo restores the original.
+  press('Left', ['control','shift']); press('B', [modKey]); await until(hasDraftText('- [ ] **child**'));
+  press('Z', [modKey]); await until(hasDraftText('- [ ] child'));
+  press('O', [modKey,'shift']);
+  const outline = 'document.querySelector("[data-current] .doc-outline")';
+  await until(`${outline}?.querySelectorAll('li button').length === 2`);
+  assert.deepEqual(await js(`[...${outline}.querySelectorAll('li button')].map(b => b.textContent)`), ['Overview','Tasks']);
+  await js(`${outline}.querySelector('li button').focus()`); press('Down');
+  await until('document.activeElement.getAttribute("aria-label") === "Heading 2: Tasks"');
+  press('Return');
+  await until(`!${outline} && document.activeElement === ${activeBody}`);
+  await win.webContents.insertText('Here: '); await until(hasDraftText('Here: ## Tasks'));
+  assert.equal(await js(`${otherBody}.textContent`), otherBefore);
+  answers.push(1); // Discard the unsaved test draft.
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key:"w", ctrlKey:true, bubbles:true }))');
+  await until(`!${activeBody} || !${activeBody}.textContent.includes('Overview')`);
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key:"f", ctrlKey:true, bubbles:true }))');
+  await until('!!document.querySelector("[data-current] .search-form:not([hidden])")');
   section('Agent with ChatGPT');
   // The Agent: signed out, it says what signing in means; Continue with ChatGPT goes through the browser and back.
   // A question shows the search the agent made and an answer whose citation reads as a title and opens the fragment.
@@ -633,6 +863,20 @@ async function check() {
   assert.equal(await js('document.querySelector("[data-current] .tool-title").textContent'), question);
   openai.fake.respond.push(() => [completed([message('Nowhere else.')])]);
   await js('document.querySelector("[data-current] .agent-input").focus()');
+  const requestsBeforePins = openai.fake.seen.responses.length;
+  const pickFerry = async () => {
+    await js('document.querySelector("[data-current] .agent-input").focus()');
+    await win.webContents.insertText('@Ferry desk');
+    await until('!!document.querySelector("[data-current] .agent-pin-matches button")');
+    await js('document.querySelector("[data-current] .agent-input").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",bubbles:true}))');
+    await until('document.querySelector("[data-current] .agent-input").value === ""');
+  };
+  await pickFerry(); await pickFerry();
+  assert.equal(await js('document.querySelectorAll("[data-current] .agent-pin-list summary").length'), 1);
+  await js('document.querySelector("[data-current] .agent-pin-list summary").click(); document.querySelector("[data-current] .agent-pin-list button").click()');
+  assert.equal(await js('document.querySelectorAll("[data-current] .agent-pin-list summary").length'), 0);
+  await pickFerry();
+  assert.equal(openai.fake.seen.responses.length, requestsBeforePins, 'picking and inspecting pins stays local');
   await win.webContents.insertText('Anywhere else?');
   await js('document.querySelector("[data-current] .agent-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))');
   await until('document.querySelectorAll("[data-current] .agent-question").length === 2 && !document.querySelector("[data-current] .agent-turn[aria-busy]")');
@@ -642,6 +886,13 @@ async function check() {
   await until(`!!${tabNamed(question)} && ${idle}`);
   await js(`${tabNamed(question)}.click()`);
   await until('[...document.querySelectorAll("[data-current] .agent-question")].map(q => q.textContent).join("|") === "Where did I note the ferry?|Anywhere else?"');
+  const act = async (label, n = 0) => js(`[...document.querySelectorAll('[data-current] .agent-foot aihio-button')].filter(b => b.textContent === ${JSON.stringify(label)})[${n}].click()`);
+  await act('Copy Markdown', 1); await eventually(() => copied === 'Nowhere else.');
+  await act('Copy Markdown'); await eventually(() => /^It’s in \[\[[0-9A-Z]{26}\]\]\.$/.test(copied));
+  const firstMarkdown = copied, beforeReview = (await prototype.list()).length;
+  await act('Review & save…'); await until('!!document.querySelector("[data-current] .answer-markdown")');
+  assert.ok((await js('document.querySelector("[data-current] .answer-markdown").textContent')).startsWith(firstMarkdown));
+  await act('Cancel'); assert.equal((await prototype.list()).length, beforeReview);
   await js('document.querySelector("[data-current] .agent-compose-row aihio-button").click()');
   await until('!!document.querySelector("[data-current] .agent-chat-delete")');
   await js('document.querySelector("[data-current] .agent-chat-delete").click()');
@@ -786,6 +1037,30 @@ async function check() {
     assert.equal(answers.length, 0, 'the trust question was asked');
     assert.equal((await js('window.parc.vaults()')).some(v => v.path === untrusted), false);
   } finally { dialog.showOpenDialog = picker; }
+  section('Pinned searches: scope, restart and editing');
+  const pinQuery = '#no-such-pin-result';
+  const fragmentCounts = async () => Promise.all([prototype, other].map(async a => (await a.list()).length));
+  const beforePins = await fragmentCounts();
+  const setScope = value => js(`document.querySelector('#vaultMenu aihio-dropdown-item[value=' + CSS.escape(${JSON.stringify(value)}) + ']').click()`);
+  await setScope(second);
+  await until(`document.querySelector("#vaultName").textContent === "Research" && ${idle}`);
+  await js('document.querySelector("nav [data-view=search]").click()');
+  await until(`!!document.querySelector("[data-current] .query") && ${idle}`);
+  await js(`{ const q = document.querySelector('[data-current] .query'); q.value = ${JSON.stringify(pinQuery)}; q.dispatchEvent(new Event('input')); }`);
+  await until('document.querySelector("[data-current] .view-out")?.textContent.includes("Nothing matches") && !document.querySelector("[data-current] .pin-search button").disabled');
+  await js('document.querySelector("[data-current] .pin-search").click()');
+  await until('document.querySelector("#pinDialog").hasAttribute("open") && document.querySelector("#pinScope").textContent === "Research"');
+  const namePin = text => js(`document.querySelector('#pinName').value = ${JSON.stringify(text)}; document.querySelector('#pinSave').click()`);
+  await namePin('Triage');
+  await until('document.querySelector(".pin-open")?.textContent.includes("Triage")');
+  await js('document.querySelector(".pin-edit").click()'); await namePin('Research triage');
+  await setScope('@all');
+  await until(`document.querySelector("#vaultName").textContent === "All vaults" && ${idle}`);
+  win.webContents.reload();
+  await until(`document.querySelector(".pin-open")?.textContent.includes("Research triage") && document.querySelector("#vaultName").textContent === "All vaults" && ${idle}`);
+  await js('document.querySelector(".pin-open").click()');
+  await until(`document.querySelector("#vaultName").textContent === "Research" && document.querySelector("[data-current] .query")?.value === ${JSON.stringify(pinQuery)} && document.querySelector("[data-current] .view-out")?.textContent.includes("Nothing matches") && ${idle}`);
+  assert.deepEqual(await fragmentCounts(), beforePins, 'pinning and reopening wrote no fragments');
   section('Removing a vault');
   // Removing a secondary vault detaches it from parc without touching files on disk.
   await js(`document.querySelector('#vaultMenu aihio-dropdown-item[value=${JSON.stringify(second)}]').click()`);
@@ -794,6 +1069,10 @@ async function check() {
   await js('document.querySelector("#vaultMenu aihio-dropdown-item[value=\\"@close\\"]").click()');
   await until(`document.querySelector("#vaultName").textContent === "Prototype" && document.querySelector("#status").textContent.includes("files on disk were not changed") && ${idle}`);
   assert.equal(fs.existsSync(path.join(second, 'config.yml')), true, 'removing a vault leaves its files on disk');
+
+  assert.equal(await js('document.querySelector(".pin-open").disabled'), true, 'a missing vault never widens the search');
+  await js('document.querySelector(".pin-edit").click(); document.querySelector("#pinRemove").click()');
+  await until('document.querySelector("#pinnedSearches").hidden && !document.querySelector(".pin-row")');
 
   section('Inbox: import and triage');
   // Step 3 & 4 Inbox: drop a real PDF & Markdown doc into <vault>/inbox/, sweep, triage in Inbox view,
@@ -833,6 +1112,12 @@ async function check() {
   await js("for (let i=0; i<18; i++) document.querySelector('[data-current] [aria-label=\"Zoom in\"]').click()");
   await until('!!document.querySelector("[data-current] .pdfViewer .page canvas")');
   const afterZoom = await geometry();
+  await zoomIs(1); // PDF toolbar buttons zoom the page, not the workspace
+  const pdfScale = () => js('document.querySelector("[data-current] .pdfViewer").style.getPropertyValue("--scale-factor")');
+  const manualScale = await pdfScale(); assert.ok(parseFloat(manualScale) > 0);
+  press('-', [modKey]); await zoomIs(1 / 1.2);
+  assert.equal(await pdfScale(), manualScale, 'the workspace shortcut preserves the manual PDF scale');
+  press('0', [modKey]); await zoomIs(1);
   for (let i = 0; i < 2; i++) {
     const gx = afterZoom[i][0] / beforeZoom[i][0], gy = afterZoom[i][1] / beforeZoom[i][1];
     assert.ok(gx > 1.5 && Math.abs(gx / gy - 1) < 0.01, 'uniform PDF zoom: ' + JSON.stringify({beforeZoom, afterZoom}));
@@ -918,6 +1203,54 @@ async function check() {
   await js('{ const q = document.querySelector("[data-current] .query"); q.value = "in:files telemetry"; q.dispatchEvent(new Event("input", { bubbles: true })); }');
   await until('document.querySelector("[data-current] .file-hit")?.textContent.includes("briefing.md")');
 
+  section('Reviewed bulk actions, partial failures and retry');
+  const pickedA = await prototype.save({ title: 'Bulk entry alpha', type: 'todo', body: 'Keep #inline', tags: ['original'] });
+  const pickedB = await prototype.save({ title: 'Bulk entry beta', body: 'Review note' });
+  await until(`!!${rowNamed('Bulk entry alpha')} && !!${rowNamed('Bulk entry beta')} && ${idle}`);
+  const selectBoth = async () => {
+    await js(`document.querySelector('#bulkToggle').click(); ${rowNamed('Bulk entry alpha')}.click(); ${rowNamed('Bulk entry beta')}.click()`);
+    await until('document.querySelector("#bulkCount").textContent === "2 selected"');
+  };
+  const reviewBulk = async op => {
+    await js('document.querySelector("#bulkReview").click()');
+    await until('document.querySelector("#bulkDialog").hasAttribute("open") && !document.querySelector("#bulkForm").hidden');
+    await js(`{ const s = document.querySelector('#bulkAction'); s.value = ${JSON.stringify(op)}; s.dispatchEvent(new Event('change')); }`);
+  };
+  const applyBulk = () => js('document.querySelector("#bulkApply").click()');
+  const finishBulk = n => until(`document.querySelector("#bulkFeedback").textContent.includes("${n} remain selected") && document.querySelector("#bulkApply").hidden && !document.querySelector("#bulkDialog").hasAttribute("aria-busy")`);
+  const closeBulk = () => js('document.querySelector("#bulkDialog").close()');
+  await js(`${rowNamed('Bulk entry alpha')}.click()`);
+  await until(`document.querySelector("[data-current] .doc-title")?.value === "Bulk entry alpha" && ${idle}`);
+  await js('document.querySelector("[data-current] .cm-content").focus()');
+  await win.webContents.insertText('Draft not reviewed');
+  await selectBoth(); await reviewBulk('archive');
+  assert.match(await js('document.querySelector("#bulkItems").textContent'), /Save or discard the open draft first/);
+  await closeBulk();
+  assert.equal((await prototype.get(pickedA.id)).archived, undefined);
+  answers.push(1);
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true }))');
+  await until(`!document.querySelector(".tab[aria-label='Bulk entry alpha, unsaved']") && ${idle}`);
+  await reviewBulk('tag');
+  await js('document.querySelector("#bulkTag").value = "triage"; document.querySelector("#bulkTag").dispatchEvent(new Event("input"))');
+  await prototype.update(pickedB.id, { tags: ['outside'] }, pickedB.revision); // changed after review
+  await applyBulk(); await finishBulk(1);
+  assert.match(await js('document.querySelector("#bulkItems").textContent'), /Changed since review/);
+  assert.deepEqual((await prototype.get(pickedA.id)).tags, ['original', 'triage']);
+  assert.deepEqual((await prototype.get(pickedB.id)).tags, ['outside']);
+  await closeBulk(); await reviewBulk('tag'); await applyBulk(); await finishBulk(0); await closeBulk();
+  assert.deepEqual((await prototype.get(pickedB.id)).tags, ['outside', 'triage']);
+  await selectBoth(); await reviewBulk('status');
+  await js('document.querySelector("#bulkStatus").value = "done"; document.querySelector("#bulkStatus").dispatchEvent(new Event("change"))');
+  await applyBulk(); await finishBulk(1);
+  assert.match(await js('document.querySelector("#bulkItems").textContent'), /Status not available/);
+  assert.equal((await prototype.get(pickedA.id)).status, 'done');
+  await closeBulk(); await reviewBulk('archive'); await applyBulk(); await finishBulk(0); await closeBulk();
+  assert.equal((await prototype.get(pickedB.id)).archived, true);
+  await selectBoth(); await reviewBulk('trash');
+  answers.push(0); await applyBulk(); await until('!document.querySelector("#bulkForm").hidden');
+  assert.equal((await prototype.get(pickedB.id)).archived, true);
+  answers.push(1); await applyBulk(); await finishBulk(0); await closeBulk();
+  const trashed = await prototype.trashList(); assert.ok([pickedA, pickedB].every(f => trashed.some(t => t.id === f.id)));
   section('Omarchy live theme');
   // Omarchy System theme: switch back to System, verify Tokyo Night tokens apply, then swap
   // themes and toggle Glassy + Rounded corners live on disk and verify the window follows immediately.
@@ -940,6 +1273,17 @@ async function check() {
   await until('document.documentElement.dataset.omarchy === "Catppuccin Latte" && document.documentElement.dataset.omarchyOpacity === "glassy" && document.documentElement.style.getPropertyValue("--aihio-radius-base") === "6px"');
   assert.equal(await js('matchMedia("(prefers-color-scheme: dark)").matches'), false);
   assert.match(await js('document.documentElement.style.getPropertyValue("--desk")'), /^rgba\(227, 228, 232, 0\.65\)$/);
+
+  section('Long dictation in the editor and Quick Capture');
+  const longRecording = require('./fast-mic.cjs'), expectedLong = Array(5).fill('Synthetic transcript').join(' ');
+  const beforeLong = (await prototype.list()).length;
+  await js('document.querySelector("#newCapture").click()'); await until(idle);
+  await longRecording(js, until, 'document.querySelector("#record").click()', `document.querySelector("[data-current] .cm-content").textContent === ${JSON.stringify(expectedLong)}`);
+  await reopenQuick();
+  await longRecording(qjs, quntil, record, `document.querySelector("#qBody").value === ${JSON.stringify(expectedLong)}`);
+  assert.equal((await prototype.list()).length, beforeLong, 'neither Stop creates a fragment');
+  answers.push(1); await qjs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+  await eventually(() => quick.isDestroyed());
 
   section('Recovery of unlisted drafts alongside a damaged file');
   const draftDir = path.join(dir, 'drafts');

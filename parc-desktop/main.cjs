@@ -1,13 +1,14 @@
 const { sweepVaults, inboxSweeper } = require('./inbox-report.cjs');
-const { app, BrowserWindow, ipcMain, session, systemPreferences, dialog, nativeTheme, clipboard, globalShortcut, net, shell, safeStorage, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, session, systemPreferences, dialog, nativeTheme, clipboard, globalShortcut, net, shell, safeStorage, protocol, screen } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs/promises');
 const { readFileSync } = require('node:fs');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { randomUUID, randomBytes } = require('node:crypto');
-const { archive, binary, speechConfig, transcribe } = require('./backend.cjs');
+const { archive, binary, defaultWhisper, speechConfig } = require('./backend.cjs');
 const { draftStore } = require('./drafts.cjs');
+const { warmSpeech } = require('./warm-speech.cjs');
 const agent = require('./agent.cjs');
 const copilot = require('./copilot.cjs');
 const models = require('./models.cjs');
@@ -18,6 +19,7 @@ const { writeJson } = require('./files.cjs');
 const { attachmentFile, safeFile, ULID_RE } = require('./attachment-file.cjs');
 const { positionStore } = require('./positions.cjs');
 const { vaultWatcher } = require('./vault-watch.cjs');
+const { canPlaceWindow, workspaceWindow, zoomShortcut, zoomWorkspace } = require('./workspace-window.cjs');
 
 // Narrow scheme for raster image previews inside opened vaults' attachments/ directories (never arbitrary files).
 protocol.registerSchemesAsPrivileged([
@@ -53,15 +55,23 @@ function guard(win) {
   win.webContents.on('will-navigate', event => event.preventDefault());
 }
 function openWindow() {
+  const geometry = workspaceWindow(path.join(app.getPath('userData'), 'workspace-window.json'), screen,
+    canPlaceWindow(process.platform, process.env, app.commandLine.getSwitchValue('ozone-platform')));
   // Shown on first paint, on the theme's canvas colour (or frameless + transparent on Wayland/Omarchy so
   // Chromium's NativeWindowViews allocates an ARGB Wayland surface for Transparent/Glassy modes).
-  window = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 480,
+  window = new BrowserWindow({ ...geometry.options,
     title: 'parc Capture', autoHideMenuBar: true, show: false,
     frame: !transparentWindows, transparent: transparentWindows, backgroundColor: windowBackground(), webPreferences });
   guard(window);
-  // Ctrl+W (⌘W) closes a tab, not the window: the menu's shortcut stands aside and the page handles the key.
   const contents = window.webContents;
-  contents.on('before-input-event', (_event, input) => {
+  contents.on('before-input-event', (event, input) => {
+    const zoom = zoomShortcut(input, process.platform);
+    if (zoom) {
+      event.preventDefault(); // before CodeMirror or the View menu can also handle the keystroke
+      zoomWorkspace(contents, zoom);
+      return;
+    }
+    // Ctrl+W (⌘W) closes a tab, not the window: let the page handle it instead of the menu.
     contents.setIgnoreMenuShortcuts(input.type === 'keyDown' && (input.control || input.meta) && !input.alt && input.key.toLowerCase() === 'w');
   });
   // Drafts survive a restart; only work that cannot be resumed holds the window open.
@@ -70,7 +80,7 @@ function openWindow() {
     if (choice === 1) event.preventDefault();
   });
   window.on('focus', () => refreshDesktopTheme());
-  window.once('ready-to-show', () => window?.show());
+  geometry.attach(window);
   window.on('closed', () => { window = undefined; });
   window.loadURL(page);
 }
@@ -223,13 +233,16 @@ else app.whenReady().then(() => {
     const om = omarchy.current();
     return om ? { name: om.name, mode: om.mode, opacity: om.opacity, glass: om.glass, rounding: om.rounding } : null;
   };
-  const settingsView = () => ({ ...settings, shortcut, captureCommand, omarchy: omarchySummary() });
+  const settingsView = () => ({ ...settings, whisperDefault: defaultWhisper(), shortcut, captureCommand, omarchy: omarchySummary() });
 
   // Outside changes to an opened vault, told to the workspace (vault-watch.cjs), and its inbox/, swept as files land.
   const tell = (p, event) => window?.webContents.send('vault-changed', { vault: p, ...event });
   const watcher = vaultWatcher({ changed: (p, kind) => tell(p, { kind }), inbox: p => sweeper.background(p) });
   const sweeper = inboxSweeper({ sweep: p => store(p).inboxSweep(), isOpen: p => stores.has(p), after: p => watcher.ensureInbox(p), tell });
+  const recognizer = warmSpeech();
+  let decoding;
   app.on('will-quit', () => {
+    decoding?.controller.abort(); recognizer.close();
     globalShortcut.unregisterAll();
     omarchy.close();
     sweeper.closeAll();
@@ -343,6 +356,15 @@ else app.whenReady().then(() => {
     return { closed: true, vaults: vaults() };
   });
   // Leaving unsaved work: 'save', 'discard' or 'cancel'. Save is offered only when the draft can be saved.
+  handle('confirm-link-target', async function (p, title) {
+    store(p); // only a registered vault can be named
+    if (typeof title !== 'string' || !title.trim() || title.length > 200) throw new Error('Invalid fragment title.');
+    const { response } = await dialog.showMessageBox(this, {
+      message: `Create “${title}” in ${label(p)}?`, detail: 'This creates a fragment now. The link stays in your draft until you save it.',
+      buttons: ['Cancel', 'Create fragment'], defaultId: 0, cancelId: 0
+    });
+    return response === 1;
+  });
   handle('discard', async function ({ title = '', canSave = false } = {}) {
     const name = String(title).trim().slice(0, 80);
     const buttons = canSave ? ['Cancel', 'Don’t save', 'Save'] : ['Keep editing', 'Discard'];
@@ -500,6 +522,29 @@ else app.whenReady().then(() => {
     await store(p).remove(id);
     return { deleted: true };
   }, deletedFragment);
+  // Unlike Inbox's quiet discard, arbitrary reviewed fragments require one
+  // native confirmation for this exact set. There is no unconfirmed bulk delete.
+  handle('trash-reviewed', async function (items) {
+    if (!Array.isArray(items) || !items.length || items.length > 200 ||
+        items.some(r => !r || typeof r.id !== 'string' || typeof r.revision !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(r.id) || !/^[0-9a-f]{16}$/.test(r.revision) || typeof r.vault !== 'string'))
+      throw new Error('Invalid reviewed selection');
+    for (const r of items) store(r.vault);
+    const { response } = await dialog.showMessageBox(this, {
+      type: 'warning', message: `Move ${items.length} selected fragment${items.length === 1 ? '' : 's'} to the trash?`,
+      detail: `Vaults: ${[...new Set(items.map(r => label(r.vault)))].join(', ')}. Restore individual fragments from Trash.`,
+      buttons: ['Cancel', 'Move to trash'], defaultId: 0, cancelId: 0
+    });
+    if (response !== 1) return null;
+    const results = [];
+    for (const r of items) {
+      try {
+        const res = await store(r.vault).remove(r.id, r.revision);
+        results.push(res);
+        if (this === window && res.deleted) await watcher.recordOwn(r.vault, fragmentFile(r.id)).catch(() => {});
+      } catch (err) { results.push({ error: err.message }); }
+    }
+    return results;
+  });
   handle('trash-list', p => store(p).trashList());
   handle('trash-purge', async function (p, id = null, title = '') {
     const single = id != null;
@@ -555,6 +600,7 @@ else app.whenReady().then(() => {
     }
     event.returnValue = ok;
   });
+  handle('link-context', (p, id) => store(p).linkContext(id));
   handle('links', p => store(p).links());
   // Up to a whole fragment's worth; more is refused rather than cut short without a word.
   handle('copy-text', text => {
@@ -563,6 +609,10 @@ else app.whenReady().then(() => {
     clipboard.writeText(value);
   });
   handle('open-capture', () => openCapture());
+  handle('workspace-zoom', function (direction) {
+    if (this !== window) throw new Error('Workspace window required');
+    zoomWorkspace(this.webContents, direction);
+  });
   // Renderer-initiated navigation is blocked; retry only the registered workspace's current page.
   handle('retry-workspace', function () {
     if (this === window) this.webContents.reload();
@@ -742,12 +792,18 @@ else app.whenReady().then(() => {
     if (process.platform === 'darwin' && !await systemPreferences.askForMediaAccess('microphone')) {
       throw new Error('Allow Electron microphone access in System Settings → Privacy & Security.');
     }
+    return { microphone: settings.microphone };
   });
-  let busy = false;
-  handle('transcribe', async audio => {
-    if (busy) throw new Error('Transcription already running.');
-    busy = true;
-    try { return await transcribe(audio, await speechConfig(process.env, settings)); } finally { busy = false; }
+  handle('transcribe', async function (audio, recording) {
+    if (decoding) throw new Error('Transcription already running.');
+    const owner = this, controller = new AbortController(), cancel = () => controller.abort();
+    decoding = { owner, recording, controller };
+    owner?.once('closed', cancel);
+    try { return await recognizer.decode(audio, await speechConfig(process.env, settings), controller.signal); }
+    finally { owner?.off('closed', cancel); decoding = null; }
+  });
+  handle('speech-discard', function (recording) {
+    if (decoding?.owner === this && decoding.recording === recording) decoding.controller.abort();
   });
 
   // ── Agent: Sign in with ChatGPT and the model loop (agent.cjs) ──
@@ -804,7 +860,9 @@ else app.whenReady().then(() => {
     home: path.join(app.getPath('userData'), 'copilot'), work: path.join(app.getPath('userData'), 'copilot', 'work')
   });
   const PROVIDERS = ['chatgpt', 'copilot'];
+  const readPage = (p, id, file, part) => store(p).attachmentText(id, file, { from: part, to: part, readyOnly: true });
   const bot = agent.harness({
+    attachment: readPage,
     auth, server: toolServer, read: (p, id) => store(p).get(id), fetch: (url, init) => net.fetch(url, init),
     settings: { load: prefs, save: async changes => { Object.assign(await prefs(), changes); await savePrefs(); } },
     store: agent.chatStore(path.join(app.getPath('userData'), 'chats')), // saved chats, on this computer only
@@ -846,7 +904,7 @@ else app.whenReady().then(() => {
   handle('agent-set-model', (id, p = 'chatgpt') => bot.setModel(String(id), provider(p)));
   // One question. vaults: the opened vaults in view, for a new chat (a saved chat keeps its own); subject: { vault, id }
   // of the fragment the user has open, or null.
-  handle('agent-ask', async function (chat, { text, vaults: paths, subject, provider: wanted = 'chatgpt' } = {}) {
+  handle('agent-ask', async function (chat, { text, vaults: paths, subject, pins, connection, provider: wanted = 'chatgpt' } = {}) {
     chatId(chat);
     const on = (await bot.providerOf(chat)) || provider(wanted);
     if (typeof text !== 'string' || !text.trim() || text.length > 20000) throw new Error('Ask in up to 20,000 characters.');
@@ -854,18 +912,23 @@ else app.whenReady().then(() => {
     if (!Array.isArray(paths) || !paths.length || paths.length > 32) throw new Error('Choose the vaults to ask about.');
     const gone = paths.find(p => !stores.has(p));
     if (gone) return { error: `This chat searches ${gone}, which isn’t open in parc any more. Open that vault to go on.` };
-    const named = vaults(), scope = paths.map(p => { store(p); return { path: p, name: named.find(v => v.path === p).name }; });
+    // Display names can be full machine paths when two folders have the same name.
+    // Use a stable scope ordinal to disambiguate those in a provider request instead.
+    const scope = paths.map((p, i) => { store(p); const name = label(p); return { path: p,
+      name: paths.some(q => q !== p && label(q) === name) ? `Vault ${i + 1}: ${name}` : name }; });
     if (subject != null) {
       if (!scope.some(v => v.path === subject.vault) || typeof subject.id !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(subject.id)) throw new Error('Invalid fragment');
       subject = { vault: subject.vault, id: subject.id };
     }
     const sender = this?.webContents;
     try {
-      const summary = await bot.ask(chat, { text: text.trim(), vaults: scope, subject: subject || null, provider: on }, event => { if (!sender?.isDestroyed()) sender.send('agent-event', { chat, ...event }); });
+      const summary = await bot.ask(chat, { text: text.trim(), vaults: scope, subject: subject || null, pins, connection: connection === true, provider: on }, event => { if (!sender?.isDestroyed()) sender.send('agent-event', { chat, ...event }); });
       chatsChanged();
       return { ok: true, chat: summary };
     } catch (err) { return outcome(err); }
   });
+  handle('agent-review', (id, index, p) => { store(p); return bot.review(chatId(id), index, p, readPage); });
+  handle('agent-accept', (id, index, p) => { store(p); return bot.accept(chatId(id), index, p, readPage, (v, note) => store(v).save(note)); });
   handle('agent-stop', chat => bot.stop(chatId(chat)));
   handle('agent-forget', chat => bot.forget(chatId(chat)));
   handle('agent-analyze', async function ({ vault: vp, id, filename = null } = {}) {
