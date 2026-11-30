@@ -1520,6 +1520,38 @@ fn test_promote_templates_and_trash_management() {
 }
 
 #[test]
+fn inbox_pdf_is_readable_with_default_extractor_limits() {
+    use std::time::{Duration, SystemTime};
+
+    let mut server = ServerHarness::new();
+    let path = server.vault_path.join("inbox/sample.pdf");
+    let mut file = std::fs::File::create(path).unwrap();
+    file.write_all(include_bytes!(
+        "../../parc-core/tests/fixtures/attachments/sample.pdf"
+    ))
+    .unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(5))
+        .unwrap();
+    drop(file);
+
+    let report = server.send_rpc(rpc(1, "inbox.sweep", serde_json::json!({})));
+    let id = result_of(&report)["created"][0]["id"].as_str().unwrap();
+    let text = server.send_rpc(rpc(
+        2,
+        "attachment.text",
+        serde_json::json!({
+            "id": id, "filename": "sample.pdf"
+        }),
+    ));
+    assert_eq!(text["result"]["status"], "ready", "{text}");
+    assert_eq!(text["result"]["total_parts"], 2);
+    assert!(text["result"]["parts"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Icebreaker"));
+}
+
+#[test]
 fn inbox_rpc_stays_responsive_while_a_batch_waits_for_extraction() {
     use std::time::{Duration, SystemTime};
 

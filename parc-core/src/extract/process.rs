@@ -308,13 +308,51 @@ fn run_child_main() -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn apply_resource_limits(limits: &ExtractLimits) -> std::io::Result<()> {
+fn apply_resource_limits(limits: &ExtractLimits) -> Result<(), String> {
     #[cfg(target_os = "openbsd")]
-    let memory = libc::RLIMIT_DATA; // OpenBSD has no RLIMIT_AS.
+    let (memory, name) = (libc::RLIMIT_DATA, "RLIMIT_DATA"); // OpenBSD has no RLIMIT_AS.
     #[cfg(not(target_os = "openbsd"))]
-    let memory = libc::RLIMIT_AS;
-    set_rlimit(memory, limits.max_memory_bytes)?;
+    let (memory, name) = (libc::RLIMIT_AS, "RLIMIT_AS");
+    let bytes = limits.max_memory_bytes;
+    #[cfg(target_os = "macos")]
+    let bytes = macos_address_space_limit(bytes).map_err(|e| format!("sizing RLIMIT_AS: {e}"))?;
+    set_rlimit(memory, bytes).map_err(|e| format!("{name} ({bytes} bytes): {e}"))?;
     set_rlimit(libc::RLIMIT_CPU, limits.max_cpu_secs)
+        .map_err(|e| format!("RLIMIT_CPU ({} seconds): {e}", limits.max_cpu_secs))
+}
+
+/// Darwin rejects RLIMIT_AS below the current VM map size. Shared mappings
+/// alone can exceed our entire budget before we read a single document byte.
+/// Allow bounded growth from this fresh worker's baseline, not from its RSS.
+#[cfg(target_os = "macos")]
+fn macos_address_space_limit(budget: u64) -> std::io::Result<u64> {
+    if budget == 0 {
+        return Ok(0); // Same opt-out convention as set_rlimit.
+    }
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: this is our own PID, with a correctly sized and aligned output buffer.
+    let count = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if count <= 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if count != size {
+        return Err(std::io::Error::other("incomplete PROC_PIDTASKINFO"));
+    }
+    // SAFETY: proc_pidinfo returned a complete proc_taskinfo.
+    let baseline = unsafe { info.assume_init() }.pti_virtual_size;
+    baseline
+        .checked_add(budget)
+        .filter(|&limit| limit < libc::RLIM_INFINITY)
+        .ok_or_else(|| std::io::Error::other("address space limit is not finite"))
 }
 
 #[cfg(all(
@@ -364,6 +402,6 @@ fn set_rlimit(resource: Resource, limit: u64) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn apply_resource_limits(_limits: &ExtractLimits) -> std::io::Result<()> {
+fn apply_resource_limits(_limits: &ExtractLimits) -> Result<(), String> {
     Ok(())
 }

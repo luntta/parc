@@ -89,3 +89,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Tests and every feature too: rlimits, sockets and signals differ per platform.
       - run: cargo check --workspace --all-targets --all-features --locked
+      # A compile check cannot catch Darwin rejecting a limit when the PDF worker starts.
+      - run: cargo test --locked -p parc-server --test integration inbox_pdf_is_readable_with_default_extractor_limits -- --exact

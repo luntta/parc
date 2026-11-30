@@ -147,7 +147,8 @@ pub struct ExtractLimits {
     pub max_compression_ratio: usize,
     /// Maximum pages or slides in a single document.
     pub max_pages: usize,
-    /// Virtual address space ceiling (`RLIMIT_AS`) for the child process, in bytes.
+    /// Memory limit in bytes; on macOS this bounds virtual address space growth
+    /// above the worker's startup mappings. A stricter inherited limit wins.
     pub max_memory_bytes: u64,
     /// CPU time ceiling (`RLIMIT_CPU`) for the child process, in seconds.
     pub max_cpu_secs: u64,
@@ -164,7 +165,7 @@ impl Default for ExtractLimits {
             max_files_in_archive: 4_000,
             max_compression_ratio: 100,
             max_pages: 2_000,
-            max_memory_bytes: 2 * 1024 * 1024 * 1024, // 2 GiB virtual address space
+            max_memory_bytes: 2 * 1024 * 1024 * 1024, // 2 GiB
             max_cpu_secs: 30,
             wall_timeout_secs: 45,
         }
