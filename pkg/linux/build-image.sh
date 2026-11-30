@@ -36,7 +36,7 @@ install -m755 -- "$target/release/"{parc,parc-server} "$resources/bin/"
 # app has a reverse-DNS portal identity; npm start keeps its old window class.
 node -e 'const { name, productName, version, main } = require("./package.json"); console.log(JSON.stringify({ name, productName, version, main, desktopName: "fi.luntta.parc.Capture.desktop" }))' > "$app/package.json"
 mv -- node_modules dist "$app/"
-install -m644 -- "$desktop"/{main,preload,backend,agent,agent-budget,answer-review,attachment-file,copilot,drafts,files,inbox-report,languages,models,omarchy,positions,settings,vault-watch,warm-speech}.cjs "$app/"
+install -m644 -- "$desktop"/{main,preload,backend,agent,agent-budget,answer-review,attachment-file,copilot,drafts,files,inbox-report,languages,models,omarchy,positions,settings,vault-watch,warm-speech,workspace-window}.cjs "$app/"
 install -m644 -- "$desktop"/{index.html,capture.html,fonts.css,style.css,speech-worklet.js} "$app/"
 install -Dm644 -- "$root/LICENSE" "$dest/usr/share/licenses/parc-capture/LICENSE"
 mkdir -p -- "$dest/usr/bin" "$dest/usr/share/applications"

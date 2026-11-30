@@ -1,5 +1,5 @@
 const { sweepVaults, inboxSweeper } = require('./inbox-report.cjs');
-const { app, BrowserWindow, ipcMain, session, systemPreferences, dialog, nativeTheme, clipboard, globalShortcut, net, shell, safeStorage, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, session, systemPreferences, dialog, nativeTheme, clipboard, globalShortcut, net, shell, safeStorage, protocol, screen } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs/promises');
@@ -19,6 +19,7 @@ const { writeJson } = require('./files.cjs');
 const { attachmentFile, safeFile, ULID_RE } = require('./attachment-file.cjs');
 const { positionStore } = require('./positions.cjs');
 const { vaultWatcher } = require('./vault-watch.cjs');
+const { canPlaceWindow, workspaceWindow } = require('./workspace-window.cjs');
 
 // Narrow scheme for raster image previews inside opened vaults' attachments/ directories (never arbitrary files).
 protocol.registerSchemesAsPrivileged([
@@ -54,9 +55,11 @@ function guard(win) {
   win.webContents.on('will-navigate', event => event.preventDefault());
 }
 function openWindow() {
+  const geometry = workspaceWindow(path.join(app.getPath('userData'), 'workspace-window.json'), screen,
+    canPlaceWindow(process.platform, process.env, app.commandLine.getSwitchValue('ozone-platform')));
   // Shown on first paint, on the theme's canvas colour (or frameless + transparent on Wayland/Omarchy so
   // Chromium's NativeWindowViews allocates an ARGB Wayland surface for Transparent/Glassy modes).
-  window = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 480,
+  window = new BrowserWindow({ ...geometry.options,
     title: 'parc Capture', autoHideMenuBar: true, show: false,
     frame: !transparentWindows, transparent: transparentWindows, backgroundColor: windowBackground(), webPreferences });
   guard(window);
@@ -71,7 +74,7 @@ function openWindow() {
     if (choice === 1) event.preventDefault();
   });
   window.on('focus', () => refreshDesktopTheme());
-  window.once('ready-to-show', () => window?.show());
+  geometry.attach(window);
   window.on('closed', () => { window = undefined; });
   window.loadURL(page);
 }

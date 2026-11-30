@@ -49,6 +49,8 @@ jobs:
       - name: Prepare the virtual display
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgtk-3-0 libasound2 libnss3
+          sudo apt-get install -y xvfb xauth openbox libgtk-3-0 libasound2 libnss3
           node_modules/.bin/install-electron
       - run: xvfb-run -a npm run test:smoke
+      - name: Restore workspace windows across real launches
+        run: xvfb-run -a -s '-screen 0 1440x900x24' sh -c 'openbox --sm-disable & node test/window-smoke.cjs'

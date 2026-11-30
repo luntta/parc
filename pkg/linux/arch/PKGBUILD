@@ -1,7 +1,7 @@
 # Local build recipe: run makepkg in this directory inside a parc checkout.
 pkgname=parc-capture
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc="Local-first desktop workspace and Quick Capture for parc"
 arch=('x86_64')
 url='https://github.com/luntta/parc'

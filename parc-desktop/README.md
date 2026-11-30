@@ -64,6 +64,8 @@ The default vault is `prototype/.parc` under Electron’s user data directory. H
 
 ### Moving around
 
+The workspace remembers its window size and whether it was maximized. If its monitor is disconnected, it reopens on an available screen. On native Wayland, the compositor chooses where to put it. Quick Capture keeps its own small window.
+
 The app opens on **Pulse**, the first item in the sidebar: where the vault stands today. Switching vaults keeps your tabs: a fragment stays in its own vault, and views redraw for the new scope. If the current tab is a fragment from a vault the new scope leaves out, the new vault's Pulse takes its place.
 
 **Go to…** (Ctrl+K) is one box for fragments and commands, ranked together like the TUI's launcher: type part of a title to open a fragment with the caret in its text, or a command (new todo, switch vault, archive, history, settings…). The list is on the left; the right shows the selected fragment as it reads (type, status, title and text, read-only and as saved) or what a command does, and PgUp/PgDn scroll it. Start with `>` for commands only (Ctrl+Shift+P opens it that way).

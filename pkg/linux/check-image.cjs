@@ -38,6 +38,7 @@ for (const page of ['index.html', 'capture.html', 'fonts.css']) {
 }
 assert.ok(load('@microsoft/copilot-sdk').CopilotClient);
 assert.ok(load('./answer-review.cjs').reviewAnswer);
+assert.ok(load('./workspace-window.cjs').workspaceWindow);
 for (const excluded of ['node_modules/electron', 'node_modules/esbuild', '.parc', 'test']) {
   assert.ok(!fs.existsSync(path.join(app, excluded)), 'unexpected in runtime: ' + excluded);
 }

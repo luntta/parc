@@ -126,7 +126,8 @@ Read the acceptance checks with `parc show <id>`, or list the tickets with `parc
 
 ### 5. Production Desktop Polish & Packaging
 
-- **Desktop ergonomics**: next, persist window bounds and maximized state across restarts (`01M8PD2DRS4K8QSBK13RH38F0Q`), zoom controls (`Ctrl+`/`-`/`0`), **Export / Print** (resolving `[[ULID]]`s to titles via `parc-core`), and an opt-in autosave toggle alongside explicit revisions.
+- **Desktop ergonomics**: the workspace restores its normal bounds and maximized state across restarts, fits the window to a connected display and leaves native Wayland placement to the compositor. Quick Capture is independent (`01M8PD2DRS4K8QSBK13RH38F0Q`).
+  - **Next:** workspace zoom controls (`Ctrl+`/`-`/`0`; `01M8PESC6V45Y786XVV47FJB1A`), then **Export / Print** (resolving `[[ULID]]`s to titles via `parc-core`) and an opt-in autosave toggle alongside explicit revisions.
 - **Maintainability**: split `renderer.js` into focused modules and add `tsc --noEmit --allowJs --checkJs` static checking.
 - **Packaging & OS integration**:
   - **Started with Linux** (`01M86Y2SNPVEJP908PJVCMZWQH`): the [Arch installer](../parc-desktop/README.md#install-on-arch-linux-x86-64) ships the Quick Capture desktop entry, a reverse-DNS portal identity, and private release `parc` + `parc-server` binaries.
