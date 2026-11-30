@@ -19,7 +19,10 @@ export function appSettings({ api, el, status, cleanError, speech, checkSpeech, 
       ? `System follows your Omarchy theme (${view.omarchy.name}${view.omarchy.opacity && view.omarchy.opacity !== 'opaque' ? `, ${view.omarchy.opacity}` : ''}).`
       : 'System follows your desktop’s light or dark setting.';
     $('modelPath').textContent = custom ? pending.whisperModel : 'None'; $('modelPath').title = custom ? pending.whisperModel : '';
-    $('binPath').textContent = pending.whisperBin || 'whisper-cli from PATH'; $('binPath').title = pending.whisperBin;
+    const cli = view.whisperDefault;
+    $('binPath').textContent = pending.whisperBin || (cli.source === 'package' ? 'Bundled with parc Capture'
+      : cli.source === 'environment' ? cli.command + ' (from PARC_WHISPER_BIN)' : 'whisper-cli from PATH');
+    $('binPath').title = pending.whisperBin || cli.command;
     $('clearBin').hidden = !pending.whisperBin;
     const where = speech().language && speech().language !== 'auto' ? ` in ${languageName(speech().language)}` : '';
     $('speechState').textContent = speech().ready ? speech().warning || `Ready to dictate${where}.` : speech().problem || 'Not set up.';

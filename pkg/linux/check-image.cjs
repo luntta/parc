@@ -11,6 +11,18 @@ const app = path.join(resources, 'app');
 const manifest = require(path.join(app, 'package.json'));
 const load = createRequire(path.join(app, manifest.main));
 const entries = path.join(image, 'usr/share/applications');
+const whisper = path.join(resources, 'bin/whisper-cli');
+fs.accessSync(whisper, fs.constants.X_OK);
+execFileSync(whisper, ['--help'], { env: { PATH: '' }, stdio: 'pipe' });
+// Running on a packager's machine must not hide a dependency missing on end-user machines.
+for (const file of process.arch === 'x64' ? [whisper + '.x86-64', whisper + '.x86-64-v3'] : [whisper]) {
+  fs.accessSync(file, fs.constants.X_OK);
+  const dynamic = execFileSync('readelf', ['-d', file], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  for (const [, lib] of dynamic.matchAll(/\(NEEDED\).*?\[([^\]]+)\]/g)) {
+    assert.match(lib, /^lib(?:c|m|dl|pthread|rt|gcc_s|stdc\+\+)\.so\.[0-9.]+$/, `unexpected host dependency: ${lib}`);
+  }
+}
+for (const file of ['LICENSE', 'THIRD-PARTY']) fs.accessSync(path.join(image, 'usr/share/licenses/parc-capture/whisper.cpp', file));
 assert.equal(fs.realpathSync(path.join(image, 'usr/bin/parc-capture')), path.join(runtime, 'parc-capture'));
 assert.equal(manifest.productName, require('../../parc-desktop/package.json').productName);
 assert.match(fs.readFileSync(path.join(entries, manifest.desktopName), 'utf8'), /^Exec=parc-capture$/m);
@@ -45,4 +57,4 @@ try {
 } finally {
   fs.rmSync(home, { recursive: true, force: true });
 }
-console.log('Verified staged desktop files, runtime assets, CLI and JSON-RPC server.');
+console.log('Verified staged desktop files, runtime assets, private whisper-cli, parc and JSON-RPC server.');

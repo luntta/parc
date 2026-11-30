@@ -21,10 +21,16 @@ function run(file, args, input = '', timeout = 15000, signal) {
 
 // A Linux install must use its matching private binaries, never a different version on PATH.
 // In development, prefer the newest local cargo build (release wins ties), then PATH.
-function binary(name) {
+function packagedBinDir() {
   if (process.platform === 'linux' && process.versions.electron && require('electron').app?.isPackaged) {
-    return path.join(process.resourcesPath, 'bin', name);
+    return path.join(process.resourcesPath, 'bin');
   }
+  return null;
+}
+
+function binary(name) {
+  const dir = packagedBinDir();
+  if (dir) return path.join(dir, name);
   const candidates = ['release', 'debug']
     .map(dir => path.join(__dirname, '..', 'target', dir, name))
     .map(file => { try { return { file, mtime: statSync(file).mtimeMs }; } catch { return null; } })
@@ -408,19 +414,32 @@ function speechLanguage(settings = {}) {
   return preferred[0] || 'auto';
 }
 
-// Settings chosen in the app win over the environment variables, which still work for terminal launches.
-async function speechConfig(env = process.env, settings = {}) {
+function defaultWhisper(env = process.env, binDir = packagedBinDir()) {
+  if (env.PARC_WHISPER_BIN) return { source: 'environment', command: env.PARC_WHISPER_BIN };
+  if (binDir) return { source: 'package', command: path.join(binDir, 'whisper-cli') };
+  return { source: 'path', command: 'whisper-cli' };
+}
+
+async function speechConfig(env = process.env, settings = {}, binDir = packagedBinDir()) {
   const model = settings.whisperModel || env.PARC_WHISPER_MODEL;
   if (!model || !path.isAbsolute(model) || !(await fs.stat(model).catch(() => null))?.isFile()) {
     throw new Error('Choose or download a speech model to enable dictation.');
   }
-  const command = settings.whisperBin || env.PARC_WHISPER_BIN || 'whisper-cli';
-  const options = path.isAbsolute(command) ? [command] : (env.PATH || '').split(path.delimiter).map(dir => path.join(dir, command));
-  let found = false;
+  const selected = settings.whisperBin ? { source: 'settings', command: settings.whisperBin } : defaultWhisper(env, binDir);
+  const options = path.isAbsolute(selected.command) ? [selected.command]
+    : (env.PATH || '').split(path.delimiter).filter(Boolean).map(dir => path.resolve(dir, selected.command));
+  let found;
   for (const option of options) {
-    try { await fs.access(option, constants.X_OK); found = true; break; } catch { /* next directory */ }
+    try {
+      await fs.access(option, constants.X_OK);
+      if ((await fs.stat(option)).isFile()) { found = option; break; }
+    } catch { /* next directory */ }
   }
-  if (!found) throw new Error(`Can’t find ${path.basename(command)}: install whisper.cpp, or choose where whisper-cli is.`);
+  if (!found) throw new Error(selected.source === 'package'
+    ? 'Bundled whisper-cli is missing or not executable. Reinstall parc Capture or choose a program in Settings.'
+    : `Can’t find ${path.basename(selected.command)}: install whisper.cpp, or choose where whisper-cli is.`);
+  // Only the ordinary PATH default may use the optional development warm worker.
+  const command = selected.source === 'path' ? selected.command : found;
   const language = speechLanguage(settings);
   // An English-only model ignores the language option and writes English.
   const others = (settings.speechLanguages || []).filter(code => code !== 'en');
@@ -458,4 +477,4 @@ async function transcribe(audio, config, execute = run, signal) {
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
-module.exports = { archive, binary, rpcClient, whileBusy, speechConfig, speechLanguage, checkWav, transcribe };
+module.exports = { archive, binary, rpcClient, whileBusy, defaultWhisper, speechConfig, speechLanguage, checkWav, transcribe };

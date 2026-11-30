@@ -1,22 +1,27 @@
 # Local build recipe: run makepkg in this directory inside a parc checkout.
 pkgname=parc-capture
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Local-first desktop workspace and Quick Capture for parc"
 arch=('x86_64')
 url='https://github.com/luntta/parc'
-license=('LicenseRef-OSaasy')
-depends=('alsa-lib' 'gtk3' 'libcups' 'libxkbcommon' 'mesa' 'nss' 'libxdamage' 'libxrandr')
-makedepends=('cargo' 'nodejs>=22.13.0' 'npm')
+license=('LicenseRef-OSaasy' 'MIT' 'MIT-0')
+depends=('alsa-lib' 'gtk3' 'libcups' 'libxkbcommon' 'mesa' 'nss' 'libxdamage' 'libxrandr' 'glibc' 'libgcc' 'libstdc++')
+makedepends=('cargo' 'nodejs>=22.13.0' 'npm' 'cmake')
 optdepends=('xdg-desktop-portal: Wayland global shortcuts (requires a supporting desktop backend)'
             'xdg-desktop-portal-hyprland: Hyprland shortcut backend'
             'xdg-desktop-portal-gtk: GTK fallback portal on Hyprland'
             'libsecret: system keyring support')
 options=('!strip' '!debug' '!lto')
 
+source "$startdir/../whisper-source.sh"
+source=("$whisper_archive::$whisper_url")
+sha256sums=("$whisper_sha256")
+noextract=("$whisper_archive")
+
 build() {
   rm -rf -- "${srcdir:?}/image"
-  "$startdir/../build-image.sh" "$srcdir/image"
+  PARC_WHISPER_ARCHIVE="$srcdir/$whisper_archive" "$startdir/../build-image.sh" "$srcdir/image"
 }
 
 check() {

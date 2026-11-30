@@ -126,11 +126,11 @@ Read the acceptance checks with `parc show <id>`, or list the tickets with `parc
 
 ### 5. Production Desktop Polish & Packaging
 
-- **Desktop ergonomics**: persist window bounds and maximized state across restarts, zoom controls (`Ctrl+`/`-`/`0`), **Export / Print** (resolving `[[ULID]]`s to titles via `parc-core`), and an opt-in autosave toggle alongside explicit revisions.
+- **Desktop ergonomics**: next, persist window bounds and maximized state across restarts (`01M8PD2DRS4K8QSBK13RH38F0Q`), zoom controls (`Ctrl+`/`-`/`0`), **Export / Print** (resolving `[[ULID]]`s to titles via `parc-core`), and an opt-in autosave toggle alongside explicit revisions.
 - **Maintainability**: split `renderer.js` into focused modules and add `tsc --noEmit --allowJs --checkJs` static checking.
 - **Packaging & OS integration**:
   - **Started with Linux** (`01M86Y2SNPVEJP908PJVCMZWQH`): the [Arch installer](../parc-desktop/README.md#install-on-arch-linux-x86-64) ships the Quick Capture desktop entry, a reverse-DNS portal identity, and private release `parc` + `parc-server` binaries.
-  - Next (`01M8M9AJ5T64RSQJA99M56WPKB`): bundle `whisper-cli` for local dictation. List the packaging tickets with `parc list todo --tag step-5`.
+  - The Linux package includes a pinned CPU `whisper-cli` for local dictation (`01M8M9AJ5T64RSQJA99M56WPKB`); models stay opt-in. List the Phase 5 tickets with `parc list todo --tag step-5`.
 
 ### 6. Inbox: files you throw in
 

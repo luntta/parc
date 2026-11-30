@@ -198,6 +198,28 @@ test('no local model leaves speech unavailable', async () => {
   await assert.rejects(speechConfig({}), /speech model/);
   await assert.rejects(speechConfig({}, { whisperModel: 'relative/model.bin' }), /speech model/);
 });
+
+test('dictation selects Settings, then environment, then the private CLI, without silently substituting PATH', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'parc-cli-choice-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'private');
+  await fs.mkdir(bin);
+  const bundled = path.join(bin, 'whisper-cli'), fromPath = path.join(dir, 'whisper-cli');
+  const custom = path.join(dir, 'my recognizer'), missing = path.join(dir, 'missing');
+  for (const command of [bundled, fromPath, custom]) await fs.writeFile(command, '', { mode: 0o700 });
+  const choose = async (env, settings = {}, packaged = bin) =>
+    (await speechConfig(env, { whisperModel: __filename, ...settings }, packaged)).command;
+  assert.equal(await choose({ PATH: '' }), bundled);
+  assert.equal(await choose({ PATH: dir }), bundled);
+  assert.equal(await choose({ PATH: dir, PARC_WHISPER_BIN: 'whisper-cli' }), fromPath);
+  assert.equal(await choose({ PATH: '', PARC_WHISPER_BIN: missing }, { whisperBin: custom }), custom);
+  await assert.rejects(choose({ PATH: dir, PARC_WHISPER_BIN: custom }, { whisperBin: missing }), /Can’t find/);
+  await assert.rejects(choose({ PATH: dir, PARC_WHISPER_BIN: missing }), /Can’t find/);
+  await assert.rejects(speechConfig({}, {}, bin), /speech model/);
+  await fs.unlink(bundled);
+  await assert.rejects(choose({ PATH: dir }), /Bundled whisper-cli is missing/);
+  assert.equal(await choose({ PATH: dir }, {}, null), 'whisper-cli', 'source builds keep their PATH default');
+});
 for (const fail of [true, false]) {
   test(`temporary speech files are removed after ${fail ? 'failure' : 'success'}`, async () => {
     const { encodeWav } = await wav;

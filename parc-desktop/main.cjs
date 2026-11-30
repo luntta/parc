@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const { readFileSync } = require('node:fs');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { randomUUID, randomBytes } = require('node:crypto');
-const { archive, binary, speechConfig } = require('./backend.cjs');
+const { archive, binary, defaultWhisper, speechConfig } = require('./backend.cjs');
 const { draftStore } = require('./drafts.cjs');
 const { warmSpeech } = require('./warm-speech.cjs');
 const agent = require('./agent.cjs');
@@ -224,7 +224,7 @@ else app.whenReady().then(() => {
     const om = omarchy.current();
     return om ? { name: om.name, mode: om.mode, opacity: om.opacity, glass: om.glass, rounding: om.rounding } : null;
   };
-  const settingsView = () => ({ ...settings, shortcut, captureCommand, omarchy: omarchySummary() });
+  const settingsView = () => ({ ...settings, whisperDefault: defaultWhisper(), shortcut, captureCommand, omarchy: omarchySummary() });
 
   // Outside changes to an opened vault, told to the workspace (vault-watch.cjs), and its inbox/, swept as files land.
   const tell = (p, event) => window?.webContents.send('vault-changed', { vault: p, ...event });

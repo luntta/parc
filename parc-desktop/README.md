@@ -45,7 +45,9 @@ cd pkg/linux/arch
 makepkg -si
 ```
 
-This builds from the Cargo and npm lockfiles and installs a pacman-managed **parc Capture** launcher. Choose **Quick Capture** from its launcher actions, or run `parc-capture --capture` directly. The package includes Electron and private release copies of `parc` and `parc-server`; it does not replace your command-line installation or edit compositor bindings. Quit any running development copy before launching the installed app: both use the same profile, vault registry and drafts. To remove the package, run `sudo pacman -R parc-capture`; vaults and settings are not package files. Dictation still needs a separate `whisper-cli`.
+This builds from the Cargo and npm lockfiles and installs a pacman-managed **parc Capture** launcher. Choose **Quick Capture** from its launcher actions, or run `parc-capture --capture` directly. The package includes Electron and private release copies of `parc` and `parc-server`; it does not replace your command-line installation or edit compositor bindings. Quit any running development copy before launching the installed app: both use the same profile, vault registry and drafts. To remove the package, run `sudo pacman -R parc-capture`; vaults and settings are not package files. The installer includes a private CPU build of [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6); it uses AVX2 on x86-64-v3 CPUs and a baseline build on older CPUs. No model is installed. Choose or download one in **Settings → Dictation**.
+
+To test the package with real speech, set `PARC_TEST_WHISPER_MODEL` to the absolute path of an existing English-capable GGML model when running `makepkg`. The build transcribes the pinned upstream JFK sample with an empty PATH; neither the sample nor the model is shipped.
 
 ## Start from source
 
@@ -203,7 +205,7 @@ An organization that restricts third-party apps has to approve parc before its m
 
 ## Local dictation (optional)
 
-Install **whisper.cpp** so its `whisper-cli` program is on your PATH (e.g. `brew install whisper-cpp` on macOS, or your Linux distribution's package or an upstream build), or choose where it is in **Settings**. ffmpeg is not needed: the app converts recordings to the 16 kHz WAV whisper.cpp reads.
+On the installed Linux app, the CPU recognizer is bundled. For source builds, install **whisper.cpp** so `whisper-cli` is on your PATH (e.g. `brew install whisper-cpp` on macOS), or choose its location in **Settings**. You can also select a GPU-enabled CLI instead of the bundled one. ffmpeg is not needed: the app converts recordings to the 16 kHz WAV whisper.cpp reads.
 
 Then open **Settings → Dictation**:
 

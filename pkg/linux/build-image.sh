@@ -20,6 +20,7 @@ cargo build --release --locked --target-dir "$target" -p parc-cli -p parc-server
 
 # Build in isolation: never prune the developer's node_modules or ship their checkout.
 cd "$build"
+"$here/stage-whisper.sh" "$dest"
 cp -- "$desktop"/{package.json,package-lock.json,*.js,*.mjs,languages.cjs,inbox-report.cjs} .
 npm ci --include=dev --no-audit --no-fund
 npm run build
@@ -41,3 +42,8 @@ install -Dm644 -- "$root/LICENSE" "$dest/usr/share/licenses/parc-capture/LICENSE
 mkdir -p -- "$dest/usr/bin" "$dest/usr/share/applications"
 ln -s ../lib/parc-capture/parc-capture "$dest/usr/bin/parc-capture"
 install -m644 -- "$here/"{fi.luntta.parc.Capture,parc-capture}.desktop "$dest/usr/share/applications/"
+
+# Optional acceptance run with an explicitly supplied local model. Nothing is downloaded or copied into the image.
+if [[ -n ${PARC_TEST_WHISPER_MODEL:-} ]]; then
+  node "$here/check-dictation.cjs" "$dest" "$PARC_TEST_WHISPER_MODEL" "$build"/whisper.cpp-*/samples/jfk.wav
+fi

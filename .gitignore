@@ -19,3 +19,4 @@ docs/_site/
 /pkg/linux/arch/src/
 /pkg/linux/arch/pkg/
 /pkg/linux/arch/*.pkg.tar.*
+/pkg/linux/arch/whisper.cpp-*.tar.gz
