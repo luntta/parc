@@ -1203,6 +1203,9 @@ async function check() {
   await js('{ const q = document.querySelector("[data-current] .query"); q.value = "in:files telemetry"; q.dispatchEvent(new Event("input", { bubbles: true })); }');
   await until('document.querySelector("[data-current] .file-hit")?.textContent.includes("briefing.md")');
 
+  section('Long editor links wrap clear of Related');
+  await require('./editor-wrapping.cjs')({ store: prototype, js, until });
+
   section('Reviewed bulk actions, partial failures and retry');
   const pickedA = await prototype.save({ title: 'Bulk entry alpha', type: 'todo', body: 'Keep #inline', tags: ['original'] });
   const pickedB = await prototype.save({ title: 'Bulk entry beta', body: 'Review note' });
