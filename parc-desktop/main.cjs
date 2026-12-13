@@ -268,17 +268,20 @@ else app.whenReady().then(() => {
     });
   }
   // A write from the main workspace records the files it changed, so the watcher's echo of it isn't reported back
-  // as a change made outside. touched(result, ...args) names them, relative to the vault (the first argument).
+  // as a change made outside. touched(result, ...args) lists [file, written] for each, the file relative to the vault
+  // (the first argument). written is the revision the writer acknowledged, null for a removed file, or left out when
+  // the reply names none (vault-watch.cjs then fingerprints the file as it is when the reply arrives).
   function handleWrite(name, handler, touched) {
     handle(name, async function (...args) {
       const res = await handler.apply(this, args);
-      if (this === window) for (const rel of touched(res, ...args)) await watcher.recordOwn(args[0], rel);
+      if (this === window) for (const [rel, written] of touched(res, ...args)) await watcher.recordOwn(args[0], rel, written);
       return res;
     });
   }
   const fragmentFile = id => `fragments/${id}.md`;
-  const savedFragment = res => !res?.conflict && res?.id ? [fragmentFile(res.id)] : [];
-  const deletedFragment = (res, _p, id) => res?.deleted ? [fragmentFile(id)] : [];
+  const acknowledged = revision => typeof revision === 'string' ? revision : undefined;
+  const savedFragment = res => !res?.conflict && res?.id ? [[fragmentFile(res.id), acknowledged(res.revision)]] : [];
+  const deletedFragment = (res, _p, id) => res?.deleted ? [[fragmentFile(id), null]] : [];
   handle('vaults', async () => { await ready(); return vaults(); });
   handle('suggested-vaults', async () => { await ready(); return suggestions(); });
   // Both entry points pass here before registration, watching or sweeping. Confirm
@@ -454,8 +457,8 @@ else app.whenReady().then(() => {
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   });
   handleWrite('move-attachment', (p, fromId, toId, filename) => store(p).moveAttachment(fromId, toId, filename),
-    (_res, _p, fromId, toId) => [fragmentFile(fromId), fragmentFile(toId)]);
-  handleWrite('link-fragments', (p, idA, idB) => store(p).link(idA, idB), (_res, _p, idA, idB) => [fragmentFile(idA), fragmentFile(idB)]);
+    (res, _p, fromId, toId) => [[fragmentFile(fromId), acknowledged(res?.from_revision)], [fragmentFile(toId), acknowledged(res?.to_revision)]]);
+  handleWrite('link-fragments', (p, idA, idB) => store(p).link(idA, idB), (_res, _p, idA, idB) => [[fragmentFile(idA)], [fragmentFile(idB)]]);
   handle('inbox-sweep', async p => {
     await ready();
     if (p) return sweeper.run(p);
@@ -542,7 +545,7 @@ else app.whenReady().then(() => {
       try {
         const res = await store(r.vault).remove(r.id, r.revision);
         results.push(res);
-        if (this === window && res.deleted) await watcher.recordOwn(r.vault, fragmentFile(r.id)).catch(() => {});
+        if (this === window && res.deleted) await watcher.recordOwn(r.vault, fragmentFile(r.id), null).catch(() => {});
       } catch (err) { results.push({ error: err.message }); }
     }
     return results;
@@ -566,13 +569,13 @@ else app.whenReady().then(() => {
   handle('reindex', p => store(p).reindex());
   handle('history', (p, id) => store(p).history(id));
   handle('version', (p, id, timestamp) => store(p).version(id, timestamp));
-  handleWrite('restore-version', (p, id, timestamp) => store(p).restoreVersion(id, timestamp), (_res, _p, id) => [fragmentFile(id)]);
+  handleWrite('restore-version', (p, id, timestamp) => store(p).restoreVersion(id, timestamp), (_res, _p, id) => [[fragmentFile(id)]]);
   handle('schemas', p => store(p).schemas());
   handle('vault-settings', p => store(p).vaultSettings());
-  handleWrite('update-vault-settings', (p, changes) => store(p).updateVaultSettings(changes), () => ['config.yml']);
+  handleWrite('update-vault-settings', (p, changes) => store(p).updateVaultSettings(changes), () => [['config.yml']]);
   handle('schema-usage', (p, type) => store(p).schemaUsage(type));
   handle('builtin-schema', (p, type) => store(p).builtinSchema(type));
-  handleWrite('save-schema', (p, data) => store(p).saveSchema(data), res => res?.schema?.name ? [`schemas/${res.schema.name}.yml`] : []);
+  handleWrite('save-schema', (p, data) => store(p).saveSchema(data), res => res?.schema?.name ? [[`schemas/${res.schema.name}.yml`]] : []);
   // Asks first; resolves { deleted }. The server refuses a type that still has fragments.
   handleWrite('delete-schema', async function (p, type) {
     const name = String(type).slice(0, 64);
@@ -582,7 +585,7 @@ else app.whenReady().then(() => {
     });
     if (response !== 1) return { deleted: false };
     return store(p).deleteSchema(type);
-  }, (res, _p, type) => res?.deleted ? [`schemas/${type}.yml`] : []);
+  }, (res, _p, type) => res?.deleted ? [[`schemas/${type}.yml`, null]] : []);
 
   // ── Drafts: unsaved tab text kept on disk (userData/drafts/) instead of bloating localStorage ──
   const drafts = draftStore(path.join(app.getPath('userData'), 'drafts'));

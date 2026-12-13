@@ -8,7 +8,7 @@ const path = require('node:path');
 const { attachmentFile } = require('../attachment-file.cjs');
 const { positionStore } = require('../positions.cjs');
 const { writeJson, writeAtomic, isStaleTemp } = require('../files.cjs');
-const { vaultWatcher } = require('../vault-watch.cjs');
+const { vaultWatcher, contentRevision } = require('../vault-watch.cjs');
 const { inboxSweeper } = require('../inbox-report.cjs');
 
 const ID = '01JQ7V3XKP5GQZ2N8R6T1WBMVH';
@@ -116,6 +116,55 @@ test('the watcher reports outside edits and inbox arrivals, and stays quiet abou
     await fs.writeFile(own, 'after close');
     await new Promise(r => setTimeout(r, 300));
     assert.equal(changes.length, before, 'nothing after close');
+  } finally { watcher.closeAll(); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('revisions match parc-core: FNV-1a 64 over the exact bytes', () => {
+  assert.equal(contentRevision(Buffer.alloc(0)), 'cbf29ce484222325');
+  assert.equal(contentRevision(Buffer.from('a')), 'af63dc4c8601ec8c');
+  assert.equal(contentRevision(Buffer.from('foobar')), '85944171f73967e8');
+  assert.notEqual(contentRevision(Buffer.from('mine\n')), contentRevision(Buffer.from('mine\r\n')));
+});
+
+// Events come from a stand-in for fs.watch, so each interleaving is set by the order of the steps, not by timing.
+test('an outside edit landing between the app’s write and its reply is reported, not taken for the app’s own', async () => {
+  const dir = await tempDir();
+  const vault = path.join(dir, '.parc'), rel = `fragments/${ID}.md`, file = path.join(vault, rel);
+  await fs.mkdir(path.join(vault, 'fragments'), { recursive: true });
+  const listeners = new Map(), changes = [];
+  const watch = (target, listener) => { listeners.set(target, listener); return { on() {}, close() { listeners.delete(target); } }; };
+  const fragmentEvent = () => listeners.get(path.join(vault, 'fragments'))('change', `${ID}.md`);
+  const settled = () => new Promise(r => setTimeout(r, 300)); // past the watcher's 150 ms batching
+  const watcher = vaultWatcher({ changed: (p, kind) => changes.push([p, kind]), inbox: () => {}, watch });
+  const mine = Buffer.from('---\ntitle: Mine\n---\n'), theirs = Buffer.from('---\ntitle: Theirs\n---\n');
+  try {
+    watcher.watch(vault);
+
+    // The app's write, then its reply: the echo is the app's own.
+    await fs.writeFile(file, mine); fragmentEvent();
+    await watcher.recordOwn(vault, rel, contentRevision(mine));
+    await settled();
+    assert.deepEqual(changes, [], 'own write suppressed');
+
+    // The app's write, an outside replacement, then the reply. Fingerprinting the file once the reply arrived
+    // recorded the outside bytes as the app's own; the acknowledged revision does not match them.
+    await fs.writeFile(file, mine); fragmentEvent();
+    await fs.writeFile(file, theirs); fragmentEvent();
+    await watcher.recordOwn(vault, rel, contentRevision(mine));
+    await until(() => changes.length === 1);
+    assert.deepEqual(changes[0], [vault, 'fragments']);
+
+    // The app's delete, the file recreated outside, then the reply.
+    await fs.rm(file); fragmentEvent();
+    await fs.writeFile(file, theirs); fragmentEvent();
+    await watcher.recordOwn(vault, rel, null);
+    await until(() => changes.length === 2);
+
+    // A delete with nothing after it is the app's own.
+    await fs.rm(file); fragmentEvent();
+    await watcher.recordOwn(vault, rel, null);
+    await settled();
+    assert.equal(changes.length, 2, 'own delete suppressed');
   } finally { watcher.closeAll(); await fs.rm(dir, { recursive: true, force: true }); }
 });
 
