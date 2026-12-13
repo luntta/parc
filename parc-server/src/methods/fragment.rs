@@ -167,6 +167,20 @@ pub fn get(vault: &Path, params: Value) -> Result<Value, RpcError> {
 }
 
 #[derive(Deserialize)]
+struct ExportParams {
+    id: String,
+    expected_revision: String,
+}
+
+/// A single saved reading copy. No renderer-provided title, body, path or HTML.
+pub fn export_html(vault: &Path, params: Value) -> Result<Value, RpcError> {
+    let p: ExportParams = extract_params(params)?;
+    let (title, html) = parc_core::export::saved_html(vault, &p.id, &p.expected_revision)
+        .map_err(map_parc_error)?;
+    Ok(serde_json::json!({ "title": title, "html": html }))
+}
+
+#[derive(Deserialize)]
 pub struct UpdateParams {
     pub id: String,
     pub title: Option<String>,

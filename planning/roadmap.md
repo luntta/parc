@@ -1,6 +1,6 @@
 # Roadmap: what's next
 
-Recall and Steps 3–4 updated 2026-11-29; other sections last reviewed 2026-11-26.
+**Current focus (2026-12-08):** [Step 5](#5-production-desktop-polish--packaging) continues with opt-in autosave alongside explicit revisions. Export / Print for saved fragments is implemented.
 
 ## Done
 
@@ -101,11 +101,9 @@ Quick Capture now supports local dictation, a two-result Related strip, tag and 
 | 8 | Pin and reopen vault-scoped DSL searches, including after restart. | `01M8KKYV3XDNNGPC8NWZPQPN2A` |
 | 9 | Batch-tag, change status, archive or trash a selection; validate revisions and schemas and report partial failures. | `01M8KKYV45ASG1MCM2QEXGKZPT` |
 
-## Next
-
 ### 4. Agent & Dictation Loop
 
-**Milestone implementation in place (items 1–10).** Completed answers now support reviewed, revision-checked saves and Markdown copy; selected evidence, Related proposals and the [synthetic answer scorecard](../parc-desktop/bench/answer-scorecard.txt) use the same read-only Agent. The shared recorder meters the selected input and decodes bounded chunks locally, with an optional warm worker and CLI fallback. The [desktop guide](../parc-desktop/README.md#local-dictation-optional) records the limits and measurements. **Release check remaining:** select a physical microphone and verify the next recording in both windows. The two optional provider tickets remain open and do not gate this milestone.
+**Done (items 1–10).** Completed answers now support reviewed, revision-checked saves and Markdown copy; selected evidence, Related proposals and the [synthetic answer scorecard](../parc-desktop/bench/answer-scorecard.txt) use the same read-only Agent. The shared recorder meters the selected input and decodes bounded chunks locally, with an optional warm worker and CLI fallback. The [desktop guide](../parc-desktop/README.md#local-dictation-optional) records the limits and measurements. Physical microphone selection was confirmed working on 2026-12-08. The two optional provider tickets remain open and do not gate this milestone.
 
 | Order | Deliverable | Parc todo |
 | --- | --- | --- |
@@ -124,25 +122,28 @@ Quick Capture now supports local dictation, a two-result Related strip, tag and 
 
 Read the acceptance checks with `parc show <id>`, or list the tickets with `parc list todo --tag step-4`. The [live dictation experiment](live-dictation.md) (`01M8KH5PY5TP82Q705NDFVY1TX`) is separate: a warm recognizer may serve both efforts, but removing the recording limit does not require live preview.
 
+## Next
+
 ### 5. Production Desktop Polish & Packaging
 
 - **Desktop ergonomics**: the workspace restores its normal bounds and maximized state across restarts, fits the window to a connected display and leaves native Wayland placement to the compositor. Quick Capture is independent (`01M8PD2DRS4K8QSBK13RH38F0Q`).
   - Workspace zoom is available from **Go to…** and from the focused editor with Ctrl/⌘ and +, −, or 0. PDF page zoom stays separate (`01M8PESC6V45Y786XVV47FJB1A`).
-  - **Next:** **Export / Print** for a saved fragment, resolving `[[ULID]]`s to titles via `parc-core` (`01M8Q3RXJFJFQ884QS03E8J7TH`), then an opt-in autosave toggle alongside explicit revisions.
-- **Maintainability**: split `renderer.js` into focused modules and add `tsc --noEmit --allowJs --checkJs` static checking.
+  - **Export / Print** produces a reading copy of the saved revision, with wiki-links resolved in the source vault. Fragment actions and Go to… offer standalone HTML, a printer-independent PDF file, or system printing (`01M8Q3RXJFJFQ884QS03E8J7TH`).
+  - **Next:** an opt-in autosave toggle alongside explicit revisions.
+- **Maintainability**: move the Document and Agent code out of `renderer.js` (`01M8EPBA84QMTQAT0YME2Y21HJ`) and add `tsc --noEmit --allowJs --checkJs` static checking.
 - **Packaging & OS integration**:
   - **Started with Linux** (`01M86Y2SNPVEJP908PJVCMZWQH`): the [Arch installer](../parc-desktop/README.md#install-on-arch-linux-x86-64) ships the Quick Capture desktop entry, a reverse-DNS portal identity, and private release `parc` + `parc-server` binaries.
   - The Linux package includes a pinned CPU `whisper-cli` for local dictation (`01M8M9AJ5T64RSQJA99M56WPKB`); models stay opt-in. List the Phase 5 tickets with `parc list todo --tag step-5`.
 
-### 6. Inbox: files you throw in
+## 6. Inbox: files you throw in
 
-Drop PDFs, Word and PowerPoint files and the like into a vault, read them in parc, comment on them, link or file them, and let the Agent use them as sources. Shape agreed 2026-11-26; how to build it, step by step, is in [`inbox-plan.md`](inbox-plan.md).
+**Implemented, not the next milestone.** The desktop imports and triages documents, searches their extracted text, and supports quotes, comments, and reviewed Agent proposals. The [desktop smoke test](../parc-desktop/test/smoke.cjs) covers importing and reading documents; the [Agent tests](../parc-desktop/test/agent.test.cjs) cover read-only analysis. See the [original implementation plan](inbox-plan.md) for the design and deferred extensions.
 
 - **A file becomes a fragment when it lands.** A new built-in type, `source`: the file is its attachment, its body is your notes on it. The Inbox is the view of `source` fragments with an open status, as boards and the risk matrix are views of their types. Links, tags, backlinks, history, search, git and the Agent's tools work on it unchanged.
   - Statuses: `inbox` (open), `reading` (active), `processed` (done). No closed status: a file you don't want is discarded.
   - The title is the document's own title when its metadata has one, else the filename.
 - **Discarding is one key** in the Inbox, with Undo and no dialog (a dialog only once you've written notes on it). It goes to the trash with its file, so Restore works.
-  - Emptying the trash must then remove `attachments/<id>/` and `history/<id>/` too. Today `trash.purge` removes only the `.md`, so a discarded PDF would stay on disk.
+  - Emptying the trash also removes `attachments/<id>/` and `history/<id>/`, including the discarded file and its extracted text.
   - A file committed to git before it was discarded stays in git's history. Nothing in parc commits, so a discard before your next commit leaves no trace.
 - **One inbox per vault, with a folder**: `<vault>/inbox/`, git-ignored, made by `parc init` (and on first use in older vaults). Bookmark it in the file manager; GTK bookmarks also show in browsers' Save dialogs, so downloads can go straight in.
   - It is a mail slot. A file that has settled there (size and mtime unchanged for a second) moves into a new `source` fragment's attachments, so the folder empties itself. Partial downloads (`.part`, `.crdownload`), dotfiles, symlinks and folders are left alone.
@@ -172,8 +173,6 @@ Drop PDFs, Word and PowerPoint files and the like into a vault, read them in par
   - **Analyze**: the Agent proposes links (and why), tags, todos found in the text, and a summary; you tick what you want and the app writes it through `Writer`. Its tools stay read-only, because a document can carry text aimed at the model.
   - A document goes to the model only when you ask, never when it arrives.
 - **Later**: OCR for scanned PDFs; "already in your archive as [[X]]" by file hash; a warning for large files, with a note on git-lfs; ODT, EPUB and XLSX, which xberg also reads.
-
-Order: groundwork (attach and trash purge through `Writer`) → attachment text → the `source` type, folder and Inbox view → viewer and comments → Agent.
 
 ## Later
 

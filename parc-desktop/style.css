@@ -670,6 +670,9 @@ body:is([data-phase="recording"], [data-phase="transcribing"], [data-phase="star
 .cm-editor.cm-focused { outline: none; }
 .cm-editor .cm-scroller { font-family: var(--aihio-font-family-body); line-height: 1.7; overflow: visible; }
 .cm-editor .cm-content { min-height: 45vh; padding: 0 0 4rem; caret-color: var(--aihio-color-page-fg); }
+/* The editable is a flex item. A wide inline widget must not set the
+   minimum width of every paragraph or push the text underneath Related. */
+.cm-editor .cm-content.cm-lineWrapping { min-inline-size: 0; }
 .draft .cm-panels { background: var(--panel); color: var(--aihio-color-page-fg); border-color: var(--rule); }
 .doc-find { display: grid; gap: .375rem; padding: .5rem; font: var(--aihio-font-size-body-sm)/1.4 var(--aihio-font-family-body); }
 .doc-find > div { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
@@ -739,15 +742,18 @@ body:is([data-phase="recording"], [data-phase="transcribing"], [data-phase="star
 .doc-outline [data-level="5"] { margin-inline-start: 2rem; }
 .doc-outline [data-level="6"] { margin-inline-start: 2.5rem; }
 .md-wikisrc { font-family: var(--aihio-font-family-code); font-size: .875em; color: var(--muted); }
+.md-wiki, .md-wikihint, .md-attach {
+  max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere;
+}
 .md-wiki {
   display: inline-flex; text-indent: 0; align-items: center; gap: .3em; padding: 0 .4em; border-radius: .3em;
   background: var(--aihio-color-surface-bg); box-shadow: inset 0 0 0 1px var(--rule);
-  font-size: .9375em; line-height: 1.55; cursor: pointer; white-space: nowrap; vertical-align: baseline;
+  font-size: .9375em; line-height: 1.55; cursor: pointer; vertical-align: baseline;
 }
 .md-wiki:hover { box-shadow: inset 0 0 0 1px var(--aihio-color-field-border); }
 .md-wiki .icon { width: .85em; height: .85em; color: var(--muted); }
 .md-wikihint { display: inline-flex; align-items: center; gap: .3em; margin-inline-start: .5em; text-indent: 0; vertical-align: baseline;
-  color: var(--faint); font-size: .8125em; white-space: nowrap; pointer-events: none; user-select: none; }
+  max-inline-size: calc(100% - .5em); color: var(--faint); font-size: .8125em; pointer-events: none; user-select: none; }
 .md-wikihint .icon { width: 1em; height: 1em; }
 .md-wikihint[data-missing] { font-style: italic; }
 
@@ -780,7 +786,7 @@ body:is([data-phase="recording"], [data-phase="transcribing"], [data-phase="star
 .md-attach {
   display: inline-flex; text-indent: 0; align-items: center; gap: .3em; padding: 0 .45em; border-radius: .3em;
   background: var(--aihio-color-surface-bg); box-shadow: inset 0 0 0 1px var(--rule);
-  font-size: .875em; line-height: 1.55; cursor: pointer; white-space: nowrap; vertical-align: baseline;
+  font-size: .875em; line-height: 1.55; cursor: pointer; vertical-align: baseline;
 }
 .md-attach:hover { box-shadow: inset 0 0 0 1px var(--aihio-color-field-border); }
 .md-attach .icon { width: .85em; height: .85em; color: var(--muted); }

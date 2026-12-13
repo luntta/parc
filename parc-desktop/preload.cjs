@@ -7,7 +7,7 @@ contextBridge.exposeInMainWorld('parc', {
   list: invoke('list'), rows: invoke('rows'), grep: invoke('grep'), recall: invoke('recall'), note: invoke('note'), save: invoke('save'), update: invoke('update'), promote: invoke('promote'),
   attachments: invoke('attachments'), pickAttachment: invoke('pick-attachment'), attachBytes: invoke('attach-bytes'), detach: invoke('detach'), openAttachment: invoke('open-attachment'),
   attachmentText: invoke('attachment-text'), attachmentLocate: invoke('attachment-locate'), attachmentBytes: invoke('attachment-bytes'), moveAttachment: invoke('move-attachment'),
-  linkFragments: invoke('link-fragments'),
+  fragmentOutput: invoke('fragment-output'), linkFragments: invoke('link-fragments'),
   inboxAttachments: invoke('inbox-attachments'), inboxSweep: invoke('inbox-sweep'), inboxPath: invoke('inbox-path'), openInboxFolder: invoke('open-inbox-folder'),
   readingPositions: invoke('reading-positions'), setReadingPosition: invoke('set-reading-position'),
   zoomWorkspace: invoke('workspace-zoom'),

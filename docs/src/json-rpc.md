@@ -118,6 +118,10 @@ Returns the full fragment object with `body`, `tags`, `links`, `attachments`, an
 
 Every fragment object returned by `fragment.get`, `fragment.create`, `fragment.update`, `fragment.archive` and `trash.restore` also carries `revision`: a fingerprint of the file's exact contents, which changes with every save. Send it back as `expected_revision` to make an update conditional.
 
+### fragment.export_html
+
+Render a standalone HTML reading copy of one saved fragment. Params: `{ "id": "<id>", "expected_revision": "<revision from fragment.get>" }`. Returns `{ "title": "...", "html": "..." }`, or the usual revision conflict if the file changed. This does not save the fragment or write an export file. Wiki-links resolve in this vault; ambiguous or missing references remain visible. Attachments and other fragments’ bodies are not included.
+
 ### fragment.update
 
 Update an existing fragment. Only provided fields are changed.
