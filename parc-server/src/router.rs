@@ -13,6 +13,7 @@ use crate::methods;
 /// request's: a method that isn't listed here is treated as a write.
 const READ_METHODS: &[&str] = &[
     "fragment.get",
+    "fragment.export_html",
     "fragment.list",
     "fragment.search",
     "fragment.grep",
@@ -89,6 +90,7 @@ impl Router {
         match method {
             // Fragment methods
             "fragment.create" => methods::fragment::create(vault, params),
+            "fragment.export_html" => methods::fragment::export_html(vault, params),
             "fragment.get" => methods::fragment::get(vault, params),
             "fragment.update" => methods::fragment::update(vault, params),
             "fragment.promote" => methods::fragment::promote(vault, params),

@@ -62,7 +62,7 @@ const MAX_REPLY = 32 * 1024 * 1024;
 const WRITES = new Set(['fragment.create', 'fragment.update', 'fragment.promote', 'fragment.archive',
   'fragment.delete', 'fragment.attach', 'fragment.detach', 'fragment.link', 'attachment.move', 'inbox.sweep',
   'schema.save', 'schema.delete', 'settings.update', 'trash.restore', 'trash.purge', 'history.restore', 'vault.reindex']);
-const LONG_READS = new Set(['fragment.grep', 'attachment.text', 'attachment.locate', 'recall.context', 'vault.doctor']);
+const LONG_READS = new Set(['fragment.grep', 'fragment.export_html', 'attachment.text', 'attachment.locate', 'recall.context', 'vault.doctor']);
 
 function rpcClient(vault, { timeout = 15000, slowTimeout = 120000, idleMs = 30000, keepAlive = null, command = null, noBackground = false } = {}) {
   let child = null, seq = 0, active = null, idleTimer = null;
@@ -384,6 +384,11 @@ function archive(vault, options) {
     },
     // The meaning model recall uses: its pinned files, where they go, and how much of this vault it has read.
     meaningStatus: () => request('meaning.status', {}),
+    savedDocument: async (id, revision) => {
+      const doc = await request('fragment.export_html', { id: validId(id), ...expectation(revision) });
+      if (doc.conflict) throw new Error('The saved fragment changed. Review the latest version and try again.');
+      return doc;
+    },
     get: id => request('fragment.get', { id: validId(id) }),
     async archive(id, archived, expected) {
       if (typeof archived !== 'boolean') throw new Error('Invalid archive flag');

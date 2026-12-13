@@ -1,3 +1,6 @@
+mod document;
+pub use document::saved_html;
+
 use crate::error::ParcError;
 use crate::fragment::Fragment;
 use crate::tag;

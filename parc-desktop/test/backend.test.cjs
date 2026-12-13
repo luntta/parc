@@ -12,6 +12,25 @@ process.env.PARC_MODELS_DIR = '/nonexistent/parc-test-models';
 const wav = import('../wav.mjs');
 const graphLayout = import('../graph-layout.mjs');
 
+test('standalone document reads the expected saved revision and resolves only against its source vault', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'parc-document-'));
+  const stores = ['one', 'two'].map(name => archive(path.join(dir, name, '.parc')));
+  t.after(async () => { for (const s of stores) s.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const [a, b] = stores;
+  await a.init(); await b.init();
+  const link = await a.save({ title: 'Source title', body: 'Never copy this body.' });
+  for (const [db, expected] of [[a, 'Source title'], [b, `[[${link.id}]]`]]) {
+    const saved = await db.save({ title: 'Reading copy', body: `Context: [[${link.id}]]` });
+    const doc = await db.savedDocument(saved.id, saved.revision);
+    assert.equal(doc.title, saved.title); assert.ok(doc.html.includes('Context: ' + expected));
+    assert.ok(!doc.html.includes('Never copy this body.'));
+    assert.equal((await db.get(saved.id)).revision, saved.revision);
+    const changed = await db.save({ id: saved.id, title: saved.title, body: 'Newer saved text', expected: saved.revision });
+    assert.notEqual(changed.revision, saved.revision);
+    await assert.rejects(db.savedDocument(saved.id, saved.revision), /changed|conflict/i);
+  }
+});
+
 test('explicit save is readable from a separate RPC process in an isolated vault', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'parc-desktop-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

@@ -45,6 +45,21 @@ require('electron').dialog.showMessageBox = async (_win, options) => {
   if (!answers.length) { console.error(`Unexpected dialog: ${options.message}`); return { response: 0 }; }
   return { response: answers.shift() };
 };
+// Save inside the test directory; simulate an unavailable printer service.
+const exported = path.join(dir, 'saved-fragment.html'), pdfFiles = [];
+require('electron').dialog.showSaveDialog = async (_window, options) => {
+  if (options.filters[0].extensions[0] !== 'pdf') return { canceled: false, filePath: exported };
+  const filePath = path.join(dir, `saved-fragment-${pdfFiles.length}.pdf`); pdfFiles.push(filePath);
+  return { canceled: false, filePath };
+};
+let nativePrintCalls = 0;
+app.on('web-contents-created', (_event, wc) => {
+  wc.print = (opts, callback) => {
+    assert.equal(opts.silent, false);
+    assert.ok(wc.getURL().startsWith('parc-print://document/'));
+    ++nativePrintCalls; callback(false, 'Failed to enumerate printers');
+  };
+});
 // Sign in with ChatGPT goes to a fake OpenAI; the "browser" follows its redirect back to parc.
 const { fakeOpenAI, browser, message, completed } = require('./fake-openai.cjs');
 // GitHub Copilot: a fake github.com for the device flow, and a fake Copilot SDK in place of the real one.
@@ -168,6 +183,23 @@ async function check() {
   await delay(500);
   assert.equal(await js('localStorage.getItem("parc.workspace").includes("Unsent thought")'), false, 'draft body lives on disk, not in localStorage');
   assert.ok(fs.readdirSync(path.join(dir, 'drafts')).some(f => f.endsWith('.json')), 'draft written to userData/drafts');
+  section('Export and print the saved fragment without changing the open draft');
+  const output = mode => js(`document.querySelector('#fragmentMenu aihio-dropdown-item[value="${mode}"]').click()`);
+  answers.push(1); await output('export');
+  await until('document.querySelector("#status").textContent.includes("fragment exported")');
+  const savedHtml = fs.readFileSync(exported, 'utf8');
+  assert.match(savedHtml, /<h1>Call the ferry office<\/h1>/); assert.doesNotMatch(savedHtml, /Unsent thought|fragmentMenu/);
+  const savedPDF = async i => {
+    await eventually(() => pdfFiles[i] && fs.existsSync(pdfFiles[i]));
+    await until('document.querySelector("#status").textContent === "PDF saved."');
+    assert.equal(fs.readFileSync(pdfFiles[i]).subarray(0, 5).toString(), '%PDF-');
+  };
+  answers.push(1); await output('pdf'); await savedPDF(0);
+  assert.equal(nativePrintCalls, 0, 'PDF export never calls system printing');
+  answers.push(1, 1); await output('print'); await savedPDF(1);
+  assert.equal(nativePrintCalls, 1, 'printer enumeration failure offers PDF without retrying print');
+  assert.equal(await js('document.querySelector("#revision").textContent'), 'Unsaved');
+  assert.ok(await js('document.querySelector("[data-current] .cm-content").textContent.includes("Unsent thought")'));
   const manifest = await js('localStorage.getItem("parc.workspace")');
   unavailable = true; win.webContents.reload();
   await until('document.querySelector("#empty")?.textContent === "Unable to load fragments."');

@@ -1,0 +1,10 @@
+:root { color-scheme: light; color: #191919; background: white; font: 1rem/1.6 system-ui, sans-serif; }
+main { max-width: 70ch; margin: 3rem auto; padding: 0 1.25rem; overflow-wrap: anywhere; }
+h1, h2, h3 { line-height: 1.2; break-after: avoid; }
+h1 { margin: 0 0 1em; }
+pre { white-space: pre-wrap; }
+blockquote { margin-inline: 1.5em; }
+table { border-collapse: collapse; }
+td, th { text-align: start; padding: .3em .6em; border: 1px solid #bbb; }
+@page { margin: 18mm; }
+@media print { main { padding: 0; margin: 0; max-width: none; } a { color: inherit; } }

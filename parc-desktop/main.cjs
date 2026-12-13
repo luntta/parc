@@ -7,6 +7,7 @@ const { readFileSync } = require('node:fs');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { randomUUID, randomBytes } = require('node:crypto');
 const { archive, binary, defaultWhisper, speechConfig } = require('./backend.cjs');
+const { outputFragment, documentPrinter } = require('./fragment-output.cjs');
 const { draftStore } = require('./drafts.cjs');
 const { warmSpeech } = require('./warm-speech.cjs');
 const agent = require('./agent.cjs');
@@ -23,6 +24,7 @@ const { canPlaceWindow, workspaceWindow, zoomShortcut, zoomWorkspace } = require
 
 // Narrow scheme for raster image previews inside opened vaults' attachments/ directories (never arbitrary files).
 protocol.registerSchemesAsPrivileged([
+  { scheme: 'parc-print', privileges: { standard: true, secure: true } },
   { scheme: 'parc-attach', privileges: { standard: true, secure: true, supportFetchAPI: false } }
 ]);
 const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif' };
@@ -599,6 +601,12 @@ else app.whenReady().then(() => {
       } catch { ok = false; } // an oversized/unwritable draft must not prevent flushing other tabs
     }
     event.returnValue = ok;
+  });
+  const printDocument = documentPrinter(BrowserWindow, session);
+  handle('fragment-output', function (mode, vault, id, revision, dirty) {
+    if (this !== window) throw new Error('Open the fragment in the workspace first.');
+    const db = store(vault);
+    return outputFragment({ owner: this, mode, dirty, read: () => db.savedDocument(id, revision), dialog, print: printDocument });
   });
   handle('link-context', (p, id) => store(p).linkContext(id));
   handle('links', p => store(p).links());

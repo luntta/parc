@@ -1553,6 +1553,18 @@ function newCapture(type, fields) {
     applyTemplate(d); meta(d); paint(); status();
   }).then(() => { const d = cur(); if (d && !d.opened) d.ui.title.focus(); });
 }
+let outputPending = false;
+async function savedOutput(d, mode) {
+  if (!d?.opened || outputPending) return;
+  const { vault, id, revision } = d.opened;
+  outputPending = true;
+  try {
+    const result = await api.fragmentOutput(mode, vault, id, revision, d.dirty);
+    if (result === 'pdf') status('PDF saved.');
+    else if (result) status(mode === 'print' ? 'Sent saved fragment to print.' : 'Saved fragment exported.');
+  } catch (err) { status(err); }
+  finally { outputPending = false; }
+}
 function copyLink(d = cur()) {
   if (!d?.opened) return;
   const link = `[[${shortId(d.opened.id, rowsIn(d.opened.vault))}]]`;
@@ -2503,6 +2515,9 @@ function commands() {
   if (d?.opened) {
     const t = schemaFor(d.opened.vault, d.opened.type)?.toggle;
     if (t) { const next = d.opened[t.field] === t.on ? t.off : t.on; add(`Mark ${next}`, () => toggleField(d), { icon: 'check', keys: 'T', keywords: t.field }); }
+    add('Export saved fragment as HTML…', () => savedOutput(d, 'export'), { icon: 'file', keywords: 'download save document' });
+    add('Save fragment as PDF…', () => savedOutput(d, 'pdf'), { icon: 'file', keywords: 'export download print document' });
+    add('Print saved fragment…', () => savedOutput(d, 'print'), { icon: 'print', keywords: 'paper document' });
     add('Attach file…', () => attachFiles(d), { icon: 'paperclip', keywords: 'file image upload drop' });
     if (d.sourceViewer?.isActive()) {
       add('Ask about this document', () => askAboutSource(d), { icon: 'agent', keywords: 'source pdf question chat' });
@@ -2655,7 +2670,7 @@ $('openSettings').onclick = () => openSettings().catch(status);
 $('quickCapture').onclick = () => api.openCapture().catch(status);
 $('fragmentMenu').addEventListener('aihio-select', e => {
   e.stopPropagation();
-  ({ attach: attachFiles, history: showHistory, outline: toggleHeadingOutline, copy: copyLink, archive: toggleArchive, trash: trashOpened })[e.detail.value]?.(cur());
+  ({ export: d => savedOutput(d, 'export'), pdf: d => savedOutput(d, 'pdf'), print: d => savedOutput(d, 'print'), attach: attachFiles, history: showHistory, outline: toggleHeadingOutline, copy: copyLink, archive: toggleArchive, trash: trashOpened })[e.detail.value]?.(cur());
 });
 $('vaultMenu').addEventListener('aihio-select', e => {
   const v = e.detail.value;

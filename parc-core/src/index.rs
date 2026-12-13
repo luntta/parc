@@ -860,6 +860,18 @@ const RESOLVE_FRONTMATTER: &str =
      WHERE length(target_id) >= 4
        AND f.id >= upper(target_id) AND f.id < upper(target_id) || '~')";
 
+/// The link namespace for this vault (no bodies or attachment data).
+pub(crate) fn fragment_refs(conn: &Connection) -> Result<Vec<link::FragmentRef>, ParcError> {
+    let mut stmt = conn.prepare("SELECT id, title FROM fragments")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(link::FragmentRef {
+            id: row.get(0)?,
+            title: row.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Resolve links again: with `None`, every frontmatter link and the body
 /// wiki-links of every fragment whose body has one (the set of fragments or
 /// their titles changed); with ids, those fragments' body wiki-links (their
@@ -875,18 +887,7 @@ fn relink(conn: &Connection, ids: Option<&[String]>) -> Result<(), ParcError> {
             [],
         )?;
     }
-    let resolver = {
-        let mut stmt = conn.prepare("SELECT id, title FROM fragments")?;
-        let refs = stmt
-            .query_map([], |row| {
-                Ok(link::FragmentRef {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        LinkResolver::new(refs)
-    };
+    let resolver = LinkResolver::new(fragment_refs(conn)?);
 
     let sources: Vec<(String, String)> = match ids {
         None => conn
