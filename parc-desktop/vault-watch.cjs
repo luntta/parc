@@ -1,11 +1,11 @@
 // Saves from the CLI, the TUI, another window or a git pull land in fragments/, schemas/ or config.yml; this tells
 // the workspace which vault changed so it can refresh its list and notice when an open fragment moved on under it.
-// Writes made by the main workspace itself record the resulting file's SHA-256 hash, so the watcher's echo of them is
-// suppressed without ever missing an outside edit (even one made in the same millisecond).
+// A write made by the main workspace records the revision its writer acknowledged: parc's fingerprint of the exact
+// bytes it wrote. The watcher's echo of that write is suppressed only while the file still holds those bytes, so an
+// outside edit is reported even when it lands between the write and its reply, or in the same millisecond.
 const { watch: fsWatch } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
 
 const OWN_FOR = 5000;      // how long a recorded write may still explain an event
 const SETTLE = 150;        // events closer together than this are one change
@@ -13,23 +13,44 @@ const INBOX_SETTLE = 350;  // a file being copied into inbox/ fires many events
 const ignored = name => name && (name.startsWith('.') || name.endsWith('.tmp'));
 const partial = name => name && (name.startsWith('.') || /\.(part|crdownload|tmp)$/i.test(name));
 
+/** parc's revision of a file's bytes (parc-core `fragment::content_revision`): FNV-1a 64, as 16 hex digits. */
+function contentRevision(bytes) {
+  // 64-bit arithmetic in two 32-bit halves; every intermediate stays below 2^53, so it is exact.
+  let hi = 0xcbf29ce4, lo = 0x84222325;
+  for (let i = 0; i < bytes.length; i++) {
+    lo = (lo ^ bytes[i]) >>> 0;
+    // × 0x100000001b3 = × 2^40 + × 0x1b3: lo × 2^40 adds lo × 2^8 to the high half; hi × 2^40 overflows.
+    const low = lo * 0x1b3;
+    hi = (hi * 0x1b3 + Math.floor(low / 0x100000000) + lo * 0x100) >>> 0;
+    lo = low >>> 0;
+  }
+  return hi.toString(16).padStart(8, '0') + lo.toString(16).padStart(8, '0');
+}
+
+/** The revision of the file now; null when it is missing, undefined when it can't be read. */
+async function fileRevision(file) {
+  try { return contentRevision(await fs.readFile(file)); }
+  catch (err) { return err.code === 'ENOENT' ? null : undefined; }
+}
+
 /**
  * changed(vault, kind): kind 'fragments' or 'schemas' (schemas/ or config.yml), not caused by recorded own writes.
  * inbox(vault): something landed in the vault's inbox/.
  */
 function vaultWatcher({ changed, inbox, watch = fsWatch }) {
   const watchers = new Map();  // vault → { close(), ensureInbox() }
-  const ownWrites = new Map(); // vault → Map<relPath, { hash: string | null, at: number }>
+  const ownWrites = new Map(); // vault → Map<relPath, { revision: string | null, at: number }>
 
-  async function fileHash(file) {
-    try { return createHash('sha256').update(await fs.readFile(file)).digest('hex'); }
-    catch (err) { return err.code === 'ENOENT' ? null : undefined; }
-  }
-  async function recordOwn(vault, rel) {
-    const hash = await fileHash(path.join(vault, rel));
-    if (hash === undefined) return;
+  /**
+   * Record a write this app made to `rel`. `written` is the revision the writer acknowledged, or null when the write
+   * removed the file. Leave it out only when the reply names no revision: the file is then fingerprinted as it is now,
+   * which can mistake an outside edit made before this call for the app's own.
+   */
+  async function recordOwn(vault, rel, written) {
+    const revision = written === undefined ? await fileRevision(path.join(vault, rel)) : written;
+    if (revision === undefined) return;
     if (!ownWrites.has(vault)) ownWrites.set(vault, new Map());
-    ownWrites.get(vault).set(rel, { hash, at: Date.now() });
+    ownWrites.get(vault).set(rel, { revision, at: Date.now() });
   }
   // True when every file in the batch is as this app's own last write of it left it.
   async function isOnlyOwn(vault, batch) {
@@ -41,7 +62,7 @@ function vaultWatcher({ changed, inbox, watch = fsWatch }) {
     for (const rel of batch) {
       const entry = known.get(rel);
       if (!entry) return false;
-      if (await fileHash(path.join(vault, rel)) !== entry.hash) { known.delete(rel); return false; }
+      if (await fileRevision(path.join(vault, rel)) !== entry.revision) { known.delete(rel); return false; }
     }
     return true;
   }
@@ -111,4 +132,4 @@ function vaultWatcher({ changed, inbox, watch = fsWatch }) {
   };
 }
 
-module.exports = { vaultWatcher, OWN_FOR };
+module.exports = { vaultWatcher, contentRevision, OWN_FOR };

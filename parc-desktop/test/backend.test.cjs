@@ -5,6 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { archive, binary, speechConfig, speechLanguage, checkWav, transcribe } = require('../backend.cjs');
+const { contentRevision } = require('../vault-watch.cjs');
 const { draftStore } = require('../drafts.cjs');
 const models = require('../models.cjs');
 // The parc-server children never see a meaning model this computer may have downloaded.
@@ -29,6 +30,20 @@ test('standalone document reads the expected saved revision and resolves only ag
     assert.notEqual(changed.revision, saved.revision);
     await assert.rejects(db.savedDocument(saved.id, saved.revision), /changed|conflict/i);
   }
+});
+
+test('a write’s acknowledged revision is the fingerprint the desktop watcher computes for the file', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'parc-revision-'));
+  const vault = path.join(dir, '.parc'), db = archive(vault);
+  t.after(async () => { db.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  await db.init();
+  const onDisk = async id => contentRevision(await fs.readFile(path.join(vault, 'fragments', `${id}.md`)));
+  const created = await db.save({ title: 'Ferry times', body: 'Ask about the — early crossing. #travel' });
+  assert.equal(await onDisk(created.id), created.revision);
+  const updated = await db.save({ id: created.id, title: created.title, body: 'Changed ✓', expected: created.revision });
+  assert.equal(await onDisk(created.id), updated.revision);
+  const tagged = await db.update(created.id, { tags: ['ferry'] }, updated.revision);
+  assert.equal(await onDisk(created.id), tagged.revision);
 });
 
 test('explicit save is readable from a separate RPC process in an isolated vault', async t => {
